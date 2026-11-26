@@ -22,7 +22,6 @@ import {
 } from '../src/components/charts/SessionStepCharts.js';
 import { CustomSelect } from '../src/components/ui/CustomSelect.js';
 import { SegmentedControl } from '../src/components/ui/SegmentedControl.js';
-import { AccountQuotaTrendCard } from '../src/components/widgets/AccountQuotaTrendCard.js';
 import {
   buildCapsuleSlotContext,
   createCapsuleSlotNode,
@@ -782,68 +781,6 @@ test('SegmentedControl variable-width glider snaps cleanly on reveal and glides 
   assert.equal(fitChart.el.querySelector('.trend-hover-dot').classList.contains('is-tracking'), true);
   assert.equal(fitChart.el.querySelector('.sstep-hover-raw-dot').classList.contains('is-tracking'), true);
   fitChart.destroy();
-
-  const nowQ = Date.now();
-  const quotaCard = AccountQuotaTrendCard({});
-  const quotaWrap = quotaCard.el.querySelector('.trend-chart-wrap');
-  Object.assign(quotaWrap, {
-    clientWidth: 460,
-    offsetHeight: 210,
-    getBoundingClientRect: () => ({ left: 0, top: 200, width: 460, height: 210, right: 460, bottom: 410 }),
-  });
-  const quotaTipEl = quotaCard.el.querySelector('.trend-tooltip');
-  assert.equal(quotaTipEl.classList.contains('is-floating-tip'), true);
-  Object.assign(quotaTipEl, { offsetWidth: 200, offsetHeight: 74 });
-  quotaCard.el.querySelector('.trend-svg').getBoundingClientRect = () => ({
-    left: 0,
-    top: 206,
-    width: 460,
-    height: 184,
-    right: 460,
-    bottom: 390,
-  });
-  quotaCard.refs.update({
-    activeEmail: 'user@example.com',
-    activePools: [
-      {
-        poolKey: 'Gemini',
-        poolLabel: 'Gemini',
-        remainingPct: 91,
-        weeklyRemainingPct: 88,
-        resetTime: new Date(nowQ + 2 * 3600_000).toISOString(),
-      },
-    ],
-    quotaHistory: {
-      'user@example.com': {
-        pools: {
-          Gemini: {
-            label: 'Gemini',
-            reset5hMs: nowQ + 2 * 3600_000,
-            points: [
-              [nowQ - 3 * 3600_000 + 2000, 100, 90],
-              [nowQ - 3600_000, 95, 89],
-            ],
-          },
-        },
-      },
-    },
-  });
-  queuedRaf = null;
-  quotaCard.el.querySelector('.trend-plot-stage').dispatchEvent({
-    type: 'mousemove',
-    clientX: 230,
-    clientY: 320,
-  });
-  assert.equal(quotaTipEl.style.getPropertyValue('--tip-y'), '32px');
-  queuedRaf?.();
-  assert.equal(quotaTipEl.classList.contains('is-tracking'), true);
-  assert.equal(quotaCard.el.querySelector('.trend-hover-dot').classList.contains('is-tracking'), true);
-  assert.equal(
-    quotaCard.el.querySelectorAll('.trend-x-tick').some((tk) => tk.classList.contains('is-hovered')),
-    true,
-    'Hovering quota chart highlights nearest X-axis tick'
-  );
-  quotaCard.destroy();
 
   // 11. ContextWindowWidget + LiveActivityWidget use pure SVG chevrons and animate expand/collapse under [data-modern-ui="true"]
   document.documentElement.setAttribute('data-modern-ui', 'true');

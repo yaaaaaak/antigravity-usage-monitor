@@ -2,7 +2,9 @@
 
 <img src="assets/logo.svg" alt="Antigravity Usage & Speed Monitor Logo" width="84" />
 
-# Antigravity Usage & Speed Monitor
+# Antigravity Usage & Speed Monitor（只读监控个人 Fork 版）
+
+> **GPL-3.0 修改声明**：本仓库 Fork 自 [`yuhuan-dev/antigravity-usage-monitor`](https://github.com/yuhuan-dev/antigravity-usage-monitor)（`v1.5.5`），于 `2026-11-26` 裁剪修改，仅保留本地只读监控能力用于个人自用。已彻底移除多账号登录与切号、CloudCode 透明反代与上下文窗口 Hook、CDP 窗口注入与启动项/注册表改写、宿主语言包、跨端会话迁移、外部配置自动写入，以及 GitHub 云端同步与自更新功能；运行时 100% 离线只读、零对外网络请求。
 
 Google Antigravity 2.0、Antigravity IDE 与 Antigravity CLI 的本地用量、速率、上下文与配额监控插件，无外部 npm 依赖。
 

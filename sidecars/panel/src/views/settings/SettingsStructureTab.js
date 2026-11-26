@@ -48,10 +48,8 @@ import {
   resolveOverlayCtxInspectorAgentId,
   resolveScopedConversation,
   saveSettingsPatch,
-  triggerCliStatusLineAction,
 } from '../../store/telemetryStore.js';
 import { getVisibleMonitorView, uiStore } from '../../store/uiStore.js';
-import { BridgeStatusNotice } from '../../components/settings/BridgeStatusNotice.js';
 import { CollapsibleSection } from '../../components/settings/CollapsibleSection.js';
 import { EditableSlotList } from '../../components/settings/EditableSlotList.js';
 import { buildStructurePreviewTelemetry } from '../../components/settings/structurePreviewMock.js';
@@ -249,9 +247,7 @@ export const SettingsStructureTab = defineComponent({
     let rawStepTokenComboText = DEFAULT_CLIENT_STEP_TOKEN_COMBO_FORMAT;
     let draftStepColumns = [...DEFAULT_CLIENT_STEP_COLUMNS];
     let latestSettings = null;
-    let latestWindowBridge = null;
     let latestCliStatusLine = null;
-    let latestHostPlatform = 'win32';
     let latestQuotas = null;
 
     function getEffectiveDraftCliSlots() {
@@ -410,43 +406,6 @@ export const SettingsStructureTab = defineComponent({
     const cliStatusHintEl = h('span', {
       className: 'settings-hint-text cli-status-hint',
     });
-    let cliActionBusy = false;
-    let activeCliStatusAction = '';
-    const cliStatusActionBtn = h('button', {
-      type: 'button',
-      className: 'cli-status-action-btn',
-      hidden: true,
-      text: t('settings.str.cliRestoreBtn'),
-      onClick: async () => {
-        if (cliActionBusy || !activeCliStatusAction) return;
-        cliActionBusy = true;
-        const actionToRun = activeCliStatusAction;
-        patchAttr(cliStatusActionBtn, 'disabled', true);
-        patchText(cliStatusActionBtn, t('settings.str.cliRestoringBtn'));
-        mountSection.refs.showStatus(t('settings.saving'), 0);
-        try {
-          const res = await triggerCliStatusLineAction(actionToRun);
-          if (res?.cliStatusLine) {
-            latestCliStatusLine = res.cliStatusLine;
-          }
-          if (res?.settings && typeof res.settings === 'object') {
-            latestSettings = { ...(latestSettings || {}), ...res.settings };
-            draftEnableCliStatusLine = latestSettings.enableCliStatusLine !== false;
-          }
-          mountSection.refs.showStatus(
-            res?.ok === false ? t('settings.saveFailed') : t('settings.saved'),
-            1800
-          );
-        } catch {
-          mountSection.refs.showStatus(t('settings.saveFailed'), 2500);
-        } finally {
-          cliActionBusy = false;
-          patchAttr(cliStatusActionBtn, 'disabled', false);
-          syncMountSectionMeta();
-          props.onLayoutChange?.();
-        }
-      },
-    });
     const capsuleSlotsLabelEl = h('span', {
       className: 'form-label',
       text: t('settings.str.capsuleSlotsLabel'),
@@ -603,7 +562,6 @@ export const SettingsStructureTab = defineComponent({
 
     const cliStatusFooterEl = h('div', { className: 'cli-status-footer', hidden: true }, [
       cliStatusHintEl,
-      cliStatusActionBtn,
     ]);
 
     const cliStatusDetailEl = h('div', { className: 'cli-statusline-detail' }, [
@@ -637,8 +595,6 @@ export const SettingsStructureTab = defineComponent({
         });
       },
     });
-
-    const mountBridgeNotice = BridgeStatusNotice({});
 
     const mountSection = CollapsibleSection({
       collapsible: false,
@@ -678,7 +634,6 @@ export const SettingsStructureTab = defineComponent({
         mountPreviewCanvas,
         h('div', { className: 'settings-divider' }),
         h('div', { className: 'form-row' }, [mountModeLabelEl, windowMountSelect.el]),
-        mountBridgeNotice.el,
         h('div', { className: 'settings-inline-row' }, [
           popoverWidthLabelEl,
           h('div', { className: 'settings-inline-controls' }, [
@@ -752,11 +707,6 @@ export const SettingsStructureTab = defineComponent({
         modelValue: draftWindowMountMode,
         options: getMountModeOptions(),
       });
-      mountBridgeNotice.refs.update({
-        visible: draftWindowMountMode !== 'sidebar',
-        windowBridge: latestWindowBridge,
-        hostPlatform: latestHostPlatform,
-      });
       popoverWidthModeToggle.setProps({
         modelValue: draftPopoverWidthMode,
         options: getPopoverWidthModeOptions(),
@@ -807,23 +757,6 @@ export const SettingsStructureTab = defineComponent({
       patchAttr(cliStatusFooterEl, 'hidden', !cliHintText);
       patchClasses(cliStatusHintEl, { 'is-warn': preservedCustom || isPausedInCli });
       patchText(cliStatusHintEl, cliHintText);
-      activeCliStatusAction = preservedCustom || isPausedInCli
-        ? 'force_install'
-        : hasInlineSlotFlags
-          ? 'clear_flags'
-          : '';
-      patchAttr(cliStatusActionBtn, 'hidden', !activeCliStatusAction);
-      patchClasses(cliStatusActionBtn, { 'is-warn': preservedCustom });
-      if (!cliActionBusy && activeCliStatusAction) {
-        patchText(
-          cliStatusActionBtn,
-          preservedCustom
-            ? t('settings.str.cliRestoreBtn')
-            : isPausedInCli
-              ? t('settings.str.cliEnableBtn')
-              : t('settings.str.cliClearFlagsBtn')
-        );
-      }
       refreshCliPreview();
       topbarSlotsList.refs.setProps({
         items: draftTopbarSlots,
@@ -1436,15 +1369,12 @@ export const SettingsStructureTab = defineComponent({
 
     function renderSettings(
       settings,
-      windowBridge = latestWindowBridge,
-      hostPlatform = latestHostPlatform,
+      _hostPlatform = null,
       cliStatusLine = latestCliStatusLine,
       quotas = latestQuotas
     ) {
       if (!settings) return;
       latestSettings = settings;
-      if (windowBridge !== undefined) latestWindowBridge = windowBridge;
-      if (hostPlatform) latestHostPlatform = hostPlatform;
       if (cliStatusLine !== undefined) latestCliStatusLine = cliStatusLine;
       if (quotas !== undefined) latestQuotas = quotas;
       draftWindowMountMode = normalizeClientWindowMountMode(
@@ -1554,7 +1484,6 @@ export const SettingsStructureTab = defineComponent({
 
     onCleanup(() => {
       unsubUi();
-      mountBridgeNotice.destroy();
       capsulePreviewWidget.destroy();
       hoverPreviewHost.destroy();
       overviewPreviewHost.destroy();
@@ -1586,7 +1515,6 @@ export const SettingsStructureTab = defineComponent({
       refs: {
         thirdNavBar,
         capsulePreviewWidget,
-        mountBridgeNotice,
         hoverPreviewHost,
         overviewPreviewHost,
         stepTablePreview,
@@ -1600,7 +1528,6 @@ export const SettingsStructureTab = defineComponent({
         cliSlotsList,
         cliStatusFooterEl,
         cliStatusHintEl,
-        cliStatusActionBtn,
         topbarSlotsList,
         hoverModulesList,
         overviewModulesList,

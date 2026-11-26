@@ -2,7 +2,9 @@
 
 <img src="assets/logo.svg" alt="Antigravity Usage & Speed Monitor Logo" width="84" />
 
-# Antigravity Usage & Speed Monitor
+# Antigravity Usage & Speed Monitor (Read-Only Personal Fork)
+
+> **GPL-3.0 Modification Notice**: Forked from [`yuhuan-dev/antigravity-usage-monitor`](https://github.com/yuhuan-dev/antigravity-usage-monitor) (`v1.5.5`), modified on `2026-11-26` for personal read-only monitoring. Removed multi-account login/credential switching, CloudCode reverse proxy, CDP window injection / launcher & registry patching, host UI translation, session migration, external config auto-writes, and remote GitHub catalog/plugin updates. Runs 100% offline with zero external network requests.
 
 Local usage, speed, context, and quota monitor for Google Antigravity 2.0, Antigravity IDE, and Antigravity CLI, with no external npm dependencies.
 

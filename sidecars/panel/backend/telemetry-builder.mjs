@@ -30,12 +30,11 @@ import {
   saveJson,
 } from './config.mjs';
 import { getEndpointCacheStore } from './endpoint-registry.mjs';
-import { getContextWindowGroups, getContextWindowModels } from './context-windows.mjs';
 import { getCliStatusLineRuntimeStatus } from './cli-statusline-config.mjs';
 import { readLocalSummarySnapshot } from './cli-sqlite-reader.mjs';
 import { enumerateAndSyncConversations } from './local-scanner.mjs';
 import { ensureLsEndpointDiscovered } from './ls-discovery.mjs';
-import { callLsRpc, getContextModelCatalog, getOfficialQuotaSummary } from './ls-rpc.mjs';
+import { callLsRpc, getOfficialQuotaSummary } from './ls-rpc.mjs';
 import {
   computeStepCost,
   createStepModelResolver,
@@ -45,10 +44,7 @@ import {
 } from './model-pricing.mjs';
 import { getCloudStatus, getPricingPhaseEpoch, pricingCatalogRevision } from './pricing-catalog.mjs';
 import { buildOfficialQuotaPools } from './quota-pools.mjs';
-import { recordAccountQuotaSnapshot } from './account-quota-history.mjs';
 import { updatePoolQuotaReservationEstimates } from './quota-reservation.mjs';
-import { getDefaultCloudCodeProxyStatus } from './cloudcode-proxy.mjs';
-import { getDefaultWindowBridgeStatus } from './window-bridge.mjs';
 import {
   aggregateConsumptionPresetBundle,
   aggregateMultiWindowUsage,
@@ -930,12 +926,11 @@ async function readTelemetrySources(
   const localSummaries = isRemote
     ? { available: false, summariesObj: {}, sideQuestionParents: {} }
     : readLocalSummarySnapshot(undefined, { forceRefresh: forceQuotaRefresh });
-  const [allTrajRes, officialQuotaInfo, contextModelCatalog] = await Promise.all([
+  const [allTrajRes, officialQuotaInfo] = await Promise.all([
     localSummaries.available
       ? Promise.resolve(null)
       : callLsRpc('GetAllCascadeTrajectories', {}, 5000, endpoint).catch(() => ({})),
     userStatus ? getOfficialQuotaSummary(forceQuotaRefresh, currentAccountName, endpoint) : null,
-    getContextModelCatalog(endpoint),
   ]);
 
   const sessions = await enumerateAndSyncConversations({
@@ -949,7 +944,7 @@ async function readTelemetrySources(
     forceRefresh: forceQuotaRefresh,
     endpoint,
   });
-  return { officialQuotaInfo, contextModelCatalog, sessions };
+  return { officialQuotaInfo, sessions };
 }
 
 function getTelemetrySources(
@@ -1794,7 +1789,7 @@ export async function buildTelemetryPayloadInternal(
   const accountStatus = currentAccountName ? 'signedIn' :
     userStatus && !userStatus.userTier && !userStatus.planStatus ? 'signedOut' : 'unknown';
   const accountScope = accountStatus === 'signedOut' ? null : currentAccountName;
-  const { officialQuotaInfo, contextModelCatalog, sessions } = await getTelemetrySources(
+  const { officialQuotaInfo, sessions } = await getTelemetrySources(
     requestedConvId, forceQuotaRefresh, currentAccountName, accountScope, userStatus, endpoint
   );
   const { conversations, activeConvSummary, activeCascadeId } = sessions;
@@ -2321,20 +2316,6 @@ export async function buildTelemetryPayloadInternal(
     const order = { Gemini: 0, Argon: 1, Carbon: 2, 'Claude & GPT': 3 };
     return (order[a.family] ?? 99) - (order[b.family] ?? 99);
   });
-  if (
-    !isRemote &&
-    accountStatus === 'signedIn' &&
-    userStatus?.email &&
-    officialQuotaInfo?.data &&
-    !officialQuotaInfo.isStale
-  ) {
-    recordAccountQuotaSnapshot(
-      userStatus.email,
-      sortedQuotaPools,
-      officialQuotaInfo.fetchedAtMs || Date.now(),
-      { isActiveHost: true }
-    );
-  }
   const weeklyCapacityEstimate = buildWeeklyCapacityEstimate({
     sortedPools: sortedQuotaPools,
     isCustomWeeklyMode,
@@ -2350,17 +2331,8 @@ export async function buildTelemetryPayloadInternal(
       label: endpointLabel,
     },
     uiBundleVersion,
-    windowBridge: getDefaultWindowBridgeStatus(),
-    cloudCodeProxy: getDefaultCloudCodeProxyStatus(),
     cliStatusLine: getCliStatusLineRuntimeStatus(),
     settings,
-    contextWindowModels: getContextWindowGroups(getContextWindowModels(clientConfigs, contextModelCatalog)).map((group) => {
-      const latest = group.members.reduce((previous, id) => {
-        const reported = reportedContextLimits.get(id);
-        return reported && (!previous || reported.at > previous.at) ? reported : previous;
-      }, null);
-      return { ...group, reportedLimitTokens: latest?.tokens ?? null };
-    }),
     cloudStatus: getCloudStatus(),
     account: {
       status: accountStatus,

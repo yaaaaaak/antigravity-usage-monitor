@@ -17,7 +17,6 @@ test('pack-release-zip ships only runtime-essential files, excludes dev bloat, a
   // Required runtime files exist in whitelist
   for (const mustHave of [
     'plugin.json',
-    'mcp_config.json',
     'pricing-catalog.json',
     'LICENSE',
     'assets/logo.svg',
@@ -26,16 +25,11 @@ test('pack-release-zip ships only runtime-essential files, excludes dev bloat, a
     'sidecars/panel/app.js',
     'sidecars/panel/styles.css',
     'sidecars/panel/main.mjs',
-    'sidecars/panel/mcp-entry.mjs',
-    'sidecars/panel/bridge-daemon.mjs',
     'sidecars/panel/standalone.mjs',
     'sidecars/panel/cli-statusline.mjs',
     'sidecars/panel/trajectory-metrics.mjs',
     'sidecars/panel/backend/api-actions.mjs',
-    'sidecars/panel/backend/host-i18n/index.mjs',
-    'sidecars/panel/backend/account-credentials.ps1',
     'sidecars/panel/shared/settings-normalization.mjs',
-    'sidecars/panel/shared/host-i18n-protocol.mjs',
   ]) {
     assert.ok(relFiles.includes(mustHave), `Release whitelist must include ${mustHave}`);
   }

@@ -6,18 +6,15 @@
 
 import { defineComponent } from './core/component.js';
 import { h, patchAttr, patchClasses, patchText } from './core/domPatch.js';
-import { isWindowOverlayMode } from './core/httpClient.js';
 import { createSvgIcon } from './icons/SvgIcon.js';
 import { i18nStore, t } from './i18n/index.js';
 import {
   fetchTelemetry,
   getDefaultCtxInspectorAgentId,
-  normalizeClientWindowMountMode,
   resolveScopedConversation,
   telemetryStore,
 } from './store/telemetryStore.js';
 import { dismissUiToast, getViewTabs, uiStore } from './store/uiStore.js';
-import { BridgeStatusNotice } from './components/settings/BridgeStatusNotice.js';
 import { TopSessionHeader } from './components/layout/TopSessionHeader.js';
 import { TopLongPillNav } from './components/ui/TopLongPillNav.js';
 import { LiveOverviewView } from './views/LiveOverviewView.js';
@@ -62,36 +59,6 @@ export const App = defineComponent({
     const consumptionView = ConsumptionView();
     const stepsView = StepsDetailView();
     const settingsView = SettingsView();
-
-    const globalBridgeNotice = BridgeStatusNotice({
-      dismissible: true,
-    });
-    const bannerSlotEl = h('div', { className: 'app-bridge-banner-slot', hidden: true }, [
-      globalBridgeNotice.el,
-    ]);
-
-    function syncGlobalBridgeBanner() {
-      const activeView = uiStore.getState().activeView;
-      const telemetry = telemetryStore.getState().telemetry;
-      const settings = telemetry?.settings;
-      const mountMode = settings
-        ? normalizeClientWindowMountMode(settings.windowMountMode, settings.enableWindowOverlay)
-        : 'sidebar';
-      const hasCtxOverrides = Boolean(
-        settings?.modelContextWindows && Object.keys(settings.modelContextWindows).length > 0
-      );
-      const shouldOfferGlobal =
-        !isWindowOverlayMode() &&
-        activeView !== 'settings' &&
-        (mountMode !== 'sidebar' || hasCtxOverrides);
-      globalBridgeNotice.refs.update({
-        visible: shouldOfferGlobal,
-        contextMode: mountMode === 'sidebar' && hasCtxOverrides,
-        windowBridge: telemetry?.windowBridge || null,
-        hostPlatform: telemetry?.hostPlatform || 'win32',
-      });
-      patchAttr(bannerSlotEl, 'hidden', globalBridgeNotice.el.hasAttribute('hidden'));
-    }
 
     const viewMap = {
       overview: overviewView.el,
@@ -247,7 +214,6 @@ export const App = defineComponent({
       },
       [
         h('div', { className: 'top-deck' }, [sessionHeader.el, topPillNav.el]),
-        bannerSlotEl,
         stageEl,
         toastEl,
       ]
@@ -290,7 +256,6 @@ export const App = defineComponent({
           settingsView.refs?.viewScrollbar?.refresh();
         }
         syncStepsBadge();
-        syncGlobalBridgeBanner();
       }
     );
 
@@ -317,17 +282,12 @@ export const App = defineComponent({
         stepCount: st.telemetry?.activeConversation?.stepCount ?? 0,
         totalStepsAllAgents: st.telemetry?.activeConversation?.totalStepsAllAgents ?? 0,
         subagentCount: st.telemetry?.activeConversation?.subagentCount ?? 0,
-        windowMountMode: st.telemetry?.settings?.windowMountMode,
-        enableWindowOverlay: st.telemetry?.settings?.enableWindowOverlay,
         contextAgentMode: st.telemetry?.settings?.contextAgentMode,
-        modelContextWindows: st.telemetry?.settings?.modelContextWindows,
-        windowBridge: st.telemetry?.windowBridge,
         hostPlatform: st.telemetry?.hostPlatform,
       }),
       () => {
         syncContextAgentModeFromSettings(telemetryStore.getState().telemetry?.settings);
         syncStepsBadge();
-        syncGlobalBridgeBanner();
       }
     );
 
@@ -346,8 +306,6 @@ export const App = defineComponent({
       (st) => st.locale,
       () => {
         syncStepsBadge();
-        globalBridgeNotice.refs.refreshLabels();
-        patchAttr(bannerSlotEl, 'hidden', globalBridgeNotice.el.hasAttribute('hidden'));
         patchAttr(toastCloseBtn, 'aria-label', t('export.closeToast'));
         patchAttr(toastCloseBtn, 'title', t('export.closeToast'));
       }
@@ -360,7 +318,6 @@ export const App = defineComponent({
       unsubScopeBadge();
       unsubToast();
       unsubI18n();
-      globalBridgeNotice.destroy();
       sessionHeader.destroy();
       topPillNav.destroy();
       overviewView.destroy();
@@ -374,7 +331,6 @@ export const App = defineComponent({
       refs: {
         sessionHeader,
         topPillNav,
-        globalBridgeNotice,
         toastEl,
         toastActionBtn,
         overviewView,

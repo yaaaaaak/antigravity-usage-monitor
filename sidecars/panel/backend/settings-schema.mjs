@@ -1,10 +1,9 @@
 /**
- * @fileoverview 用户偏好设置完整 Schema、默认对象工厂与带上下文窗口校验的整表归一化器。
+ * @fileoverview 用户偏好设置完整 Schema、默认对象工厂与整表归一化器。
  *
  * 所有跨端通用枚举与单项纯函数归一化规则统一源自 `../shared/settings-normalization.mjs`。
  */
 
-import { isContextWindowSettingId, isContextWindowOption } from './context-windows.mjs';
 import {
   ACCOUNT_QUOTA_REFRESH_MINUTES,
   CLI_STATUSLINE_PRESETS,
@@ -126,14 +125,6 @@ function schemaSanitizePositiveNum(val, fallback) {
   return Number.isFinite(num) && num > 0 ? num : fallback;
 }
 
-export function normalizeModelContextWindows(value) {
-  return Object.fromEntries(
-    Object.entries(isSchemaPlainObject(value) ? value : {}).filter(
-      ([id, option]) => isContextWindowSettingId(id) && isContextWindowOption(option)
-    )
-  );
-}
-
 export const DEFAULT_SETTINGS_SCHEMA = Object.freeze({
   language: 'auto',
   themeAccent: 'host',
@@ -168,12 +159,6 @@ export const DEFAULT_SETTINGS_SCHEMA = Object.freeze({
   stepTokenComboFormat: DEFAULT_STEP_TOKEN_COMBO_FORMAT,
   stepTableColumns: DEFAULT_STEP_TABLE_COLUMNS,
   experimentalQuotaReservation: true,
-  accountQuotaRefreshMinutes: DEFAULT_ACCOUNT_QUOTA_REFRESH_MINUTES,
-  accountSwitchRiskAccepted: false,
-  contextWindowRiskAccepted: false,
-  contextWindowMainEnabled: true,
-  contextWindowSwarmEnabled: false,
-  modelContextWindows: Object.freeze({}),
 });
 
 /**
@@ -187,7 +172,6 @@ export function createDefaultSettingsObject() {
     overviewModules: [...DEFAULT_OVERVIEW_MODULES],
     overviewMetrics: [...DEFAULT_OVERVIEW_METRICS],
     stepTableColumns: [...DEFAULT_STEP_TABLE_COLUMNS],
-    modelContextWindows: {},
   };
 }
 
@@ -254,13 +238,5 @@ export function normalizeFullSettings(rawInput) {
     experimentalQuotaReservation: normalizeExperimentalQuotaReservation(
       safeRaw.experimentalQuotaReservation
     ),
-    accountQuotaRefreshMinutes: normalizeAccountQuotaRefreshMinutes(
-      safeRaw.accountQuotaRefreshMinutes
-    ),
-    accountSwitchRiskAccepted: safeRaw.accountSwitchRiskAccepted === true,
-    contextWindowRiskAccepted: safeRaw.contextWindowRiskAccepted === true,
-    contextWindowMainEnabled: safeRaw.contextWindowMainEnabled !== false,
-    contextWindowSwarmEnabled: safeRaw.contextWindowSwarmEnabled === true,
-    modelContextWindows: normalizeModelContextWindows(safeRaw.modelContextWindows),
   };
 }

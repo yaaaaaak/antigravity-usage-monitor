@@ -565,29 +565,6 @@ export function isEquivalentTelemetry(prev, next) {
   ) {
     return false;
   }
-  if (Boolean(pSet?.contextWindowRiskAccepted) !== Boolean(nSet?.contextWindowRiskAccepted)) {
-    return false;
-  }
-  if (
-    (pSet?.contextWindowMainEnabled !== false) !== (nSet?.contextWindowMainEnabled !== false) ||
-    Boolean(pSet?.contextWindowSwarmEnabled) !== Boolean(nSet?.contextWindowSwarmEnabled)
-  ) {
-    return false;
-  }
-  if (
-    (prev.cloudCodeProxy?.state || 'disabled') !== (next.cloudCodeProxy?.state || 'disabled') ||
-    Number(prev.cloudCodeProxy?.ruleCount || 0) !== Number(next.cloudCodeProxy?.ruleCount || 0) ||
-    String(prev.cloudCodeProxy?.error || '') !== String(next.cloudCodeProxy?.error || '') ||
-    Number(prev.cloudCodeProxy?.syncedAtMs || 0) !== Number(next.cloudCodeProxy?.syncedAtMs || 0)
-  ) {
-    return false;
-  }
-  if (
-    JSON.stringify(pSet?.modelContextWindows) !== JSON.stringify(nSet?.modelContextWindows) ||
-    JSON.stringify(prev.contextWindowModels) !== JSON.stringify(next.contextWindowModels)
-  ) {
-    return false;
-  }
   if (
     normalizeModelDisplayMode(pSet?.modelDisplayMode, pSet?.showUpstreamModel) !==
     normalizeModelDisplayMode(nSet?.modelDisplayMode, nSet?.showUpstreamModel)
@@ -656,34 +633,13 @@ export function isEquivalentTelemetry(prev, next) {
   ) {
     return false;
   }
-  if (
-    normalizeClientAccountQuotaRefreshMinutes(pSet?.accountQuotaRefreshMinutes) !==
-    normalizeClientAccountQuotaRefreshMinutes(nSet?.accountQuotaRefreshMinutes)
-  ) {
-    return false;
-  }
-  if (Boolean(pSet?.accountSwitchRiskAccepted) !== Boolean(nSet?.accountSwitchRiskAccepted)) {
-    return false;
-  }
   if (!sameArr(pSet?.topbarCapsuleSlots, nSet?.topbarCapsuleSlots)) return false;
   if (!sameArr(pSet?.hoverModules, nSet?.hoverModules)) return false;
   if (!sameArr(pSet?.overviewModules, nSet?.overviewModules)) return false;
   if (!sameArr(pSet?.overviewMetrics, nSet?.overviewMetrics)) return false;
   if (!sameArr(pSet?.stepTableColumns, nSet?.stepTableColumns)) return false;
 
-  // 2. 比对云端状态与桥接健康度
-  const pWb = prev.windowBridge;
-  const nWb = next.windowBridge;
-  if (
-    (pWb?.state || '') !== (nWb?.state || '') ||
-    Boolean(pWb?.argvUpdatedThisBoot) !== Boolean(nWb?.argvUpdatedThisBoot) ||
-    Boolean(pWb?.argvConfigured) !== Boolean(nWb?.argvConfigured) ||
-    Boolean(pWb?.launcherConfigured) !== Boolean(nWb?.launcherConfigured) ||
-    Boolean(pWb?.canRelaunch) !== Boolean(nWb?.canRelaunch) ||
-    Number(pWb?.aliveCount || 0) !== Number(nWb?.aliveCount || 0)
-  ) {
-    return false;
-  }
+  // 2. 比对本地目录与 CLI 状态
   const pCli = prev.cliStatusLine;
   const nCli = next.cliStatusLine;
   if (
@@ -2101,33 +2057,6 @@ export async function saveSettingsPatch(patch) {
   }
 }
 
-export async function saveModelContextWindow(modelId, option) {
-  const myRev = ++settingsRevision;
-  const result = await enqueueSettingsWrite(() =>
-    callSidecarApi('/api/context-window', {
-      method: 'POST',
-      body: { modelId, option },
-    })
-  );
-  const committedRev = ++settingsRevision;
-  if (result?.modelContextWindows) {
-    recentCommittedSettings.set('modelContextWindows', {
-      rev: Math.max(myRev, committedRev),
-      value: result.modelContextWindows,
-    });
-  }
-  const telemetry = telemetryStore.getState().telemetry;
-  if (telemetry?.settings) {
-    telemetryStore.setState({
-      telemetry: {
-        ...telemetry,
-        settings: { ...telemetry.settings, modelContextWindows: result.modelContextWindows },
-      },
-    });
-  }
-  return result.modelContextWindows;
-}
-
 export async function resetAllSettings() {
   const myRev = ++settingsRevision;
   const res = await enqueueSettingsWrite(() =>
@@ -2172,55 +2101,6 @@ export async function rebuildTrajectoryCache() {
   return res;
 }
 
-export async function triggerCloudSync() {
-  const res = await callSidecarApi('/api/cloud-sync', { method: 'POST', body: {} });
-  clearConsumptionRangeCache();
-  clearConversationViewCache();
-  await fetchTelemetry({ force: true });
-  return res;
-}
-
-export async function triggerBridgeHostRelaunch() {
-  try {
-    return await callSidecarApi('/api/bridge/relaunch', { method: 'POST', body: {} });
-  } catch {
-    // 兼容热更新后常驻父进程 main.mjs 尚未重注册新路由的场景，平滑回退至既有 POST /api/settings 通道转发至最新 Worker
-    return callSidecarApi('/api/settings', {
-      method: 'POST',
-      body: { __bridgeAction: 'relaunch' },
-    });
-  }
-}
-
-export async function triggerCliStatusLineAction(action) {
-  const res = await callSidecarApi('/api/settings', {
-    method: 'POST',
-    body: { __cliStatusLineAction: String(action || 'force_install') },
-  });
-  const cur = telemetryStore.getState().telemetry;
-  if (cur && res && typeof res === 'object') {
-    const nextTelemetry = {
-      ...cur,
-      ...(res.cliStatusLine ? { cliStatusLine: res.cliStatusLine } : {}),
-      ...(res.settings ? { settings: { ...cur.settings, ...res.settings } } : {}),
-    };
-    telemetryStore.setState({ telemetry: nextTelemetry });
-  }
-  void fetchTelemetry({ force: true }).catch(() => {});
-  return res;
-}
-
-export async function fetchSessionMigrationCatalog() {
-  try {
-    return await callSidecarApi('/api/session-migration/catalog', { method: 'GET' });
-  } catch {
-    return callSidecarApi('/api/settings', {
-      method: 'POST',
-      body: { __sessionMigrationAction: 'catalog' },
-    });
-  }
-}
-
 export async function fetchQuotaReservationLog() {
   try {
     return await callSidecarApi('/api/quota-reservation/log', { method: 'GET' });
@@ -2230,42 +2110,6 @@ export async function fetchQuotaReservationLog() {
       body: { __quotaReservationAction: 'log' },
     });
   }
-}
-
-export async function executeSessionMigration(payload) {
-  let res;
-  try {
-    res = await callSidecarApi('/api/session-migration/migrate', {
-      method: 'POST',
-      body: payload || {},
-    });
-  } catch {
-    res = await callSidecarApi('/api/settings', {
-      method: 'POST',
-      body: { __sessionMigrationAction: 'migrate', payload: payload || {} },
-    });
-  }
-  if (res?.migratedCount > 0) {
-    void fetchTelemetry({ force: true }).catch(() => {});
-  }
-  return res;
-}
-
-export async function triggerPluginUpdate() {
-  const res = await callSidecarApi('/api/plugin-update', { method: 'POST', body: {} });
-  if (res?.ok && res?.restarting) {
-    await new Promise((r) => setTimeout(r, 1100));
-    if (
-      !isWindowOverlayMode() &&
-      typeof window !== 'undefined' &&
-      typeof window.location?.reload === 'function'
-    ) {
-      window.location.reload();
-      return res;
-    }
-  }
-  await fetchTelemetry({ force: true });
-  return res;
 }
 
 export function startAsyncTelemetryLoop(intervalMs = 2000) {

@@ -1,8 +1,8 @@
 {
   "name": "usage-monitor",
-  "displayName": "Usage & Speed Monitor",
+  "displayName": "Usage & Speed Monitor (Read-Only Fork)",
   "version": "1.5.5",
-  "description": "实时查看生成速度、首字延迟、上下文占用、可用额度及历史用量。",
+  "description": "仅只读监控个人 Fork 版：本地查看生成速度、首字延迟、上下文占用、可用额度及历史用量（已移除多账号、反代、CDP 注入及远端更新功能）。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "打开用量监控面板",

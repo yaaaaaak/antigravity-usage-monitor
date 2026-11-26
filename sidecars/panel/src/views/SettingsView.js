@@ -1,6 +1,6 @@
 /**
- * @fileoverview View 4: Modular preferences ("常规" / "结构" / "账号" / "其他").
- * Orchestrates the four preference tabs
+ * @fileoverview View 4: Modular preferences ("常规" / "结构" / "其他").
+ * Orchestrates the read-only preference tabs
  * with top sub-navigation and a shared `CustomScrollbar` viewport.
  */
 
@@ -11,18 +11,14 @@ import { telemetryStore } from '../store/telemetryStore.js';
 import { getVisibleMonitorView, uiStore } from '../store/uiStore.js';
 import { CustomScrollbar } from '../components/ui/CustomScrollbar.js';
 import { SegmentedControl } from '../components/ui/SegmentedControl.js';
-import { SettingsAccountTab } from './settings/SettingsAccountTab.js';
 import { SettingsGeneralTab } from './settings/SettingsGeneralTab.js';
 import { SettingsOtherTab } from './settings/SettingsOtherTab.js';
 import { SettingsStructureTab } from './settings/SettingsStructureTab.js';
-
-export const SHOW_ACCOUNT_TAB = true;
 
 function getSettingsSubTabOptions() {
   return [
     { value: 'general', label: t('settings.subTab.general') },
     { value: 'structure', label: t('settings.subTab.structure') },
-    ...(SHOW_ACCOUNT_TAB ? [{ value: 'account', label: t('settings.subTab.account') }] : []),
     { value: 'other', label: t('settings.subTab.other') },
   ];
 }
@@ -52,49 +48,26 @@ export const SettingsView = defineComponent({
 
     const generalTab = SettingsGeneralTab({ onLayoutChange: refreshScroll });
     const structureTab = SettingsStructureTab({ onLayoutChange: refreshScroll });
-    const accountTab = SettingsAccountTab({ onLayoutChange: refreshScroll });
     const otherTab = SettingsOtherTab({ onLayoutChange: refreshScroll });
 
-    let showingAccount = false;
-    let preloadedAccountOnce = false;
-    function applyActiveSubTab(subTab, activeView) {
+    function applyActiveSubTab(subTab) {
       const target =
-        subTab === 'structure' ||
-        subTab === 'other' ||
-        (accountTab && subTab === 'account')
-          ? subTab
-          : 'general';
+        subTab === 'structure' || subTab === 'other' ? subTab : 'general';
       subNavSwitch.setValue(target);
       patchAttr(generalTab.el, 'hidden', target !== 'general');
       patchAttr(structureTab.el, 'hidden', target !== 'structure');
       patchAttr(structureTab.refs.thirdNavBar, 'hidden', target !== 'structure');
       patchAttr(otherTab.el, 'hidden', target !== 'other');
-      if (accountTab) {
-        patchAttr(accountTab.el, 'hidden', target !== 'account');
-        if (activeView === 'settings' && !preloadedAccountOnce) {
-          preloadedAccountOnce = true;
-          void accountTab.refs.preload?.();
-        }
-        const nextShowingAccount = target === 'account' && activeView === 'settings';
-        if (nextShowingAccount && !showingAccount) void accountTab.refs.load();
-        showingAccount = nextShowingAccount;
-      }
       refreshScroll();
     }
 
-    const contentContainer = h(
-      'div',
-      {},
-      accountTab
-        ? [generalTab.el, structureTab.el, accountTab.el, otherTab.el]
-        : [generalTab.el, structureTab.el, otherTab.el]
-    );
+    const contentContainer = h('div', {}, [generalTab.el, structureTab.el, otherTab.el]);
     viewScrollbar = CustomScrollbar({
       contentEl: contentContainer,
       className: 'view-pane',
     });
 
-    applyActiveSubTab(initialSubTab, uiStore.getState().activeView);
+    applyActiveSubTab(initialSubTab);
 
     const rootEl = h('div', { className: 'settings-view-root' }, [
       subNavBar,
@@ -108,14 +81,10 @@ export const SettingsView = defineComponent({
       if (getVisibleMonitorView(ui) !== 'settings') return;
       const telemetry = telemetryStore.getState().telemetry;
       const settings = telemetry?.settings;
-      if (accountTab) {
-        accountTab.refs.renderAccount(telemetry?.account, telemetry?.quotas, settings);
-      }
       if (settingsSubTab === 'structure') {
         if (settings) {
           structureTab.refs.renderSettings(
             settings,
-            telemetry?.windowBridge,
             telemetry?.hostPlatform,
             telemetry?.cliStatusLine,
             telemetry?.quotas
@@ -123,23 +92,12 @@ export const SettingsView = defineComponent({
         }
       } else if (settingsSubTab === 'other') {
         if (settings) {
-          otherTab.refs.renderSettings(
-            settings,
-            telemetry.contextWindowModels || [],
-            telemetry?.windowBridge,
-            telemetry?.hostPlatform,
-            telemetry?.cloudCodeProxy
-          );
+          otherTab.refs.renderSettings(settings);
         }
-      } else if (settingsSubTab !== 'account') {
+      } else {
         if (settings) {
-          generalTab.refs.renderSettings(
-            settings,
-            telemetry?.windowBridge,
-            telemetry?.hostPlatform
-          );
+          generalTab.refs.renderSettings(settings);
         }
-        void generalTab.refs.loadHostI18n?.(false);
         if (telemetry?.cloudStatus) generalTab.refs.renderCloudStatus(telemetry.cloudStatus);
       }
       refreshScroll();
@@ -148,14 +106,9 @@ export const SettingsView = defineComponent({
     const unsubTelemetry = telemetryStore.subscribe(
       (st) => ({
         settings: st.telemetry?.settings,
-        windowBridge: st.telemetry?.windowBridge,
-        cloudCodeProxy: st.telemetry?.cloudCodeProxy,
         cliStatusLine: st.telemetry?.cliStatusLine,
         hostPlatform: st.telemetry?.hostPlatform,
         cloudStatus: st.telemetry?.cloudStatus,
-        contextWindowModels: st.telemetry?.contextWindowModels,
-        account: st.telemetry?.account,
-        quotas: st.telemetry?.quotas,
       }),
       syncActiveTab
     );
@@ -166,8 +119,11 @@ export const SettingsView = defineComponent({
         settingsSubTab: st.settingsSubTab,
       }),
       (slice) => {
-        applyActiveSubTab(slice.settingsSubTab, slice.activeView);
+        applyActiveSubTab(slice.settingsSubTab);
         syncActiveTab();
+        if (slice.activeView === 'settings') {
+          viewScrollbar.refresh();
+        }
       }
     );
 
@@ -180,11 +136,12 @@ export const SettingsView = defineComponent({
         });
         generalTab.refs.refreshLabels();
         structureTab.refs.refreshLabels();
-        accountTab?.refs.refreshLabels();
         otherTab.refs.refreshLabels();
         refreshScroll();
       }
     );
+
+    syncActiveTab();
 
     onCleanup(() => {
       unsubTelemetry();
@@ -193,7 +150,6 @@ export const SettingsView = defineComponent({
       subNavSwitch.destroy();
       generalTab.destroy();
       structureTab.destroy();
-      accountTab?.destroy();
       otherTab.destroy();
       viewScrollbar.destroy();
     });
@@ -202,18 +158,10 @@ export const SettingsView = defineComponent({
       el: rootEl,
       refs: {
         subNavSwitch,
+        viewScrollbar,
         generalTab,
         structureTab,
-        accountTab,
         otherTab,
-        viewScrollbar,
-        // Convenience aliases for external callers / tests
-        windowMountSelect: structureTab.refs.windowMountSelect,
-        multiSessionToggle: structureTab.refs.multiSessionToggle,
-        topbarSlotsList: structureTab.refs.topbarSlotsList,
-        stepModelSelect: otherTab.refs.stepModelSelect,
-        orchestratorIdSelect: otherTab.refs.orchestratorIdSelect,
-        autoUpdateSelect: generalTab.refs.autoUpdateSelect,
       },
     };
   },

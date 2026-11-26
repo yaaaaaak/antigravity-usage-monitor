@@ -20,7 +20,6 @@ export const RELEASE_ARCHIVE_ROOT = 'usage-monitor';
 
 const ROOT_WHITELIST = Object.freeze([
   'plugin.json',
-  'mcp_config.json',
   'pricing-catalog.json',
   'LICENSE',
   'assets/logo.svg',
@@ -32,8 +31,6 @@ const PANEL_TOP_WHITELIST = Object.freeze([
   'sidecars/panel/app.js',
   'sidecars/panel/styles.css',
   'sidecars/panel/main.mjs',
-  'sidecars/panel/mcp-entry.mjs',
-  'sidecars/panel/bridge-daemon.mjs',
   'sidecars/panel/standalone.mjs',
   'sidecars/panel/cli-statusline.mjs',
   'sidecars/panel/trajectory-metrics.mjs',
@@ -44,7 +41,7 @@ const RUNTIME_SUBDIRS = Object.freeze([
   'sidecars/panel/shared',
 ]);
 
-const ALLOWED_SUBDIR_EXT_RE = /\.(?:mjs|ps1|sh|json)$/i;
+const ALLOWED_SUBDIR_EXT_RE = /\.(?:mjs|json)$/i;
 const FORBIDDEN_PATH_RE =
   /(?:^|\/)(?:\.git|\.data|node_modules|plan|dist|src|test|scripts)(?:\/|$)|\.png$|\.jpg$|\.jpeg$|\.webp$|\.log$|\.dpapi$/i;
 

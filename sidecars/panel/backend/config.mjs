@@ -166,10 +166,8 @@ export const DATA_DIR = resolveDefaultDataDir();
 export const SETTINGS_FILE = join(DATA_DIR, 'settings.json');
 export const CACHE_FILE = join(DATA_DIR, 'trajectory_usage_cache.json');
 export const TRAJECTORY_DB_FILE = join(DATA_DIR, 'trajectory_store.sqlite');
-export const REMOTE_CATALOG_CACHE_FILE = join(DATA_DIR, 'remote_pricing_cache.json');
 export const CLI_STATUS_SNAPSHOT_FILE = join(DATA_DIR, 'cli-status-snapshot.json');
 export const QUOTA_RESERVATION_STATE_FILE = join(DATA_DIR, 'quota_reservation_state.json');
-export const ACCOUNT_QUOTA_HISTORY_FILE = join(DATA_DIR, 'account_quota_history.json');
 
 /**
  * 本地对话记录目录、脑图日志目录、守护发现目录与跨端深层统计缓存路径候选列表（联合覆盖 Desktop / CLI / IDE）。
@@ -225,76 +223,6 @@ export function setLsRuntimeEndpoint(nextAddr, nextCsrfToken, { isDynamic = true
   lsRuntimeEndpoint.csrfToken = String(nextCsrfToken || '').trim();
   lsRuntimeEndpoint.isDynamic = Boolean(cleanAddr && isDynamic);
 }
-
-/**
- * GitHub 官方云端价格目录与插件发布包地址配置。
- */
-export const OFFICIAL_GITHUB_REPO = 'yuhuan-dev/antigravity-usage-monitor';
-export const LEGACY_GITHUB_REPOS = Object.freeze([
-  'yuhuan2498281558/antigravity-usage-monitor',
-]);
-export const CLOUD_CATALOG_URLS = [
-  `https://raw.githubusercontent.com/${OFFICIAL_GITHUB_REPO}/main/pricing-catalog.json`,
-];
-export const DEFAULT_RELEASE_URL =
-  `https://github.com/${OFFICIAL_GITHUB_REPO}/releases/latest`;
-export const DEFAULT_DOWNLOAD_URL =
-  `https://github.com/${OFFICIAL_GITHUB_REPO}/releases/latest/download/usage-monitor.zip`;
-export const DEFAULT_ARCHIVE_FALLBACK_URL =
-  `https://codeload.github.com/${OFFICIAL_GITHUB_REPO}/zip/refs/heads/main`;
-
-/**
- * 检测当前插件目录是否关联了非官方自定义 GitHub Fork 远端（如二次开发分支）。
- * 命中自定义 Fork 时保留上游价格目录热同步，但将插件版本号与更新包地址锚定至用户自己的 Fork，避免误报更新。
- *
- * @returns {string} 自定义 Fork 的 `owner/repo`，未命中或为官方仓库时返回 `''`
- */
-export function detectCustomGitForkRepo() {
-  try {
-    const dotGitPath = join(PLUGIN_ROOT, '.git');
-    if (!existsSync(dotGitPath)) return '';
-    let gitConfigPath = join(dotGitPath, 'config');
-    if (!existsSync(gitConfigPath)) {
-      const ptrText = readFileSync(dotGitPath, 'utf8');
-      const m = typeof ptrText === 'string' && ptrText.match(/^gitdir:\s*(.+)$/im);
-      if (m) {
-        const gitDir = m[1].trim();
-        const commonDirFile = join(gitDir, 'commondir');
-        if (existsSync(commonDirFile)) {
-          const relCommon = String(readFileSync(commonDirFile, 'utf8') || '').trim();
-          gitConfigPath = join(gitDir, relCommon, 'config');
-        } else {
-          gitConfigPath = join(gitDir, 'config');
-        }
-      }
-    }
-    if (!existsSync(gitConfigPath)) return '';
-    const cfg = readFileSync(gitConfigPath, 'utf8');
-    if (typeof cfg !== 'string' || !cfg) return '';
-    const originBlock = cfg.match(/\[remote\s+"origin"\]([\s\S]*?)(?:\r?\n\[|$)/i);
-    if (!originBlock) return '';
-    const urlMatch = originBlock[1].match(/^\s*url\s*=\s*(.+)$/im);
-    if (!urlMatch) return '';
-    const rawUrl = urlMatch[1].trim();
-    const ghMatch = rawUrl.match(/github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i);
-    if (!ghMatch) return '';
-    const repo = ghMatch[1];
-    const lower = repo.toLowerCase();
-    if (
-      lower === OFFICIAL_GITHUB_REPO.toLowerCase() ||
-      LEGACY_GITHUB_REPOS.some((r) => r.toLowerCase() === lower)
-    ) {
-      return '';
-    }
-    return repo;
-  } catch {
-    return '';
-  }
-}
-
-/** 云端目录常规自动检查间隔（6 小时）与失败冷却时间（5 分钟）。 */
-export const CLOUD_SYNC_TTL_MS = 6 * 3600 * 1000;
-export const CLOUD_SYNC_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
 
 /** 历史轨迹缓存 Schema 版本号，升级时触发旧缓存字段迁移校验。 */
 export const CACHE_SCHEMA_VERSION = 'v10-model-identity';
@@ -376,13 +304,11 @@ export function computeRuntimeCodeVersion(options = {}) {
     join(HERE, 'styles.css'),
     join(HERE, 'main.mjs'),
     join(HERE, 'standalone.mjs'),
-    join(HERE, 'bridge-daemon.mjs'),
-    join(HERE, 'mcp-entry.mjs'),
     join(HERE, 'cli-statusline.mjs'),
     join(HERE, 'trajectory-metrics.mjs'),
     LOCAL_CATALOG_FILE,
   ];
-  for (const subDir of ['shared', 'backend', join('backend', 'host-i18n')]) {
+  for (const subDir of ['shared', 'backend']) {
     const absDir = join(HERE, subDir);
     try {
       if (existsSync(absDir)) {
@@ -508,29 +434,16 @@ export const quotaSummaryCache = {
   error: null,
 };
 
-/** 云端价格与版本目录同步状态。 */
+/** 本地价格目录状态（纯离线读取随包 pricing-catalog.json）。 */
 export const cloudSyncState = {
   catalogVersion: 'builtin',
   updatedAt: null,
   fetchedAtMs: 0,
   lastAttemptMs: 0,
-  source: 'builtin', // 'builtin' | 'local' | 'remote'
+  source: 'builtin', // 'builtin' | 'local'
   sourceUrl: '',
   latestPluginVersion: null,
-  releaseUrl: DEFAULT_RELEASE_URL,
-  downloadUrl: DEFAULT_DOWNLOAD_URL,
-  archiveFallbackUrl: DEFAULT_ARCHIVE_FALLBACK_URL,
   isSyncing: false,
-  lastError: null,
-  inFlight: null,
-};
-
-/** 插件自更新执行状态。 */
-export const pluginUpdateState = {
-  isUpdating: false,
-  inFlightIsAuto: false,
-  lastAutoAttemptVersion: '',
-  lastResult: null,
   lastError: null,
   inFlight: null,
 };

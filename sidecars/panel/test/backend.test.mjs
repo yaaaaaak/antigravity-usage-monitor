@@ -1087,7 +1087,7 @@ test('preferences schema defaults match pre-refactor UI, migrate legacy none slo
   assert.equal(def.showStepSpeedColor, false);
   assert.equal(def.showStepFilterToolbar, false);
   assert.deepEqual([...def.stepTableColumns], ['step', 'model', 'tps', 'ttft', 'tokens_combo', 'cache', 'cost']);
-  assert.deepEqual({ ...def.modelContextWindows }, {});
+  assert.equal(def.modelContextWindows, undefined);
 
   // 2. Legacy 3-slot ['context', 'none', 'quota_auto'] migrates cleanly to 2-item ['context', 'quota_auto']
   assert.deepEqual(
@@ -1144,7 +1144,7 @@ test('preferences schema defaults match pre-refactor UI, migrate legacy none slo
   assert.equal(saveRes.updated.showStepSpeedColor, true);
   assert.equal(saveRes.updated.showStepFilterToolbar, true);
   assert.equal(saveRes.updated.contextLimitOverrideTokens, undefined);
-  assert.deepEqual({ ...saveRes.updated.modelContextWindows }, {});
+  assert.equal(saveRes.updated.modelContextWindows, undefined);
 
   const hWithSteps = backendHarness({
     settings: {
@@ -2856,12 +2856,10 @@ test('v1.5 feedback settings schema: custom token combo DSL, 3-way model display
   assert.equal(h.normalizeModelDisplayMode(undefined, true), 'upstream');
   assert.equal(h.normalizeModelDisplayMode(undefined, false), 'short');
 
-  assert.equal(h.loadSettings().contextWindowRiskAccepted, false);
   const compactRes = h.executeSettingsAction({
     modelDisplayMode: 'upstream_compact',
     popoverWidthMode: 'custom',
     popoverWidth: 1500,
-    contextWindowRiskAccepted: true,
     stepTokenComboFormat: 'in:out:cache',
     stepTableColumns: ['step', 'model', 'tokens_io_cache', 'tokens_custom', 'cost'],
   });
@@ -2870,7 +2868,6 @@ test('v1.5 feedback settings schema: custom token combo DSL, 3-way model display
   assert.equal(compactRes.updated.showUpstreamModel, true);
   assert.equal(compactRes.updated.popoverWidthMode, 'custom');
   assert.equal(compactRes.updated.popoverWidth, 1080, 'Clamped to MAX_POPOVER_WIDTH 1080');
-  assert.equal(compactRes.updated.contextWindowRiskAccepted, true);
   assert.equal(compactRes.updated.stepTokenComboFormat, 'in:out:cache');
   assert.deepEqual([...compactRes.updated.stepTableColumns], [
     'step',

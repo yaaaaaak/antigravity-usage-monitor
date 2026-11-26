@@ -10,12 +10,6 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { BRIDGE_API_ROUTE_DEFS, LOCAL_ENDPOINT_ID } from '../shared/window-bridge-protocol.mjs';
 import {
-  getAccountQuotaHistoryPayload,
-  getLatestRecordedHostEmail,
-} from './account-quota-history.mjs';
-import { handleAccountCredentialAction, warmAccountPublicListCache } from './account-switch.mjs';
-import { issueAccountActionNonce, verifyAccountActionNonce } from './account-vault-crypto.mjs';
-import {
   clearRemoteEndpointCaches,
   resolveEndpointContext,
   trackEndpointRequestEnd,
@@ -30,7 +24,6 @@ import {
 import {
   SETTINGS_FILE,
   clearRuntimeCaches,
-  cloudSyncState,
   computeRuntimeCodeVersion,
   createDefaultSettingsObject,
   inFlightRequests,
@@ -44,47 +37,9 @@ import {
   normalizeWindowMountMode,
   saveJson,
 } from './config.mjs';
-import {
-  getContextWindowModels,
-  getContextWindowGroups,
-  isContextWindowSettingId,
-  isContextWindowOption,
-  resolveContextWindowOption,
-} from './context-windows.mjs';
 import { ensureLsEndpointDiscovered } from './ls-discovery.mjs';
-import { callLsRpc, getContextModelCatalog } from './ls-rpc.mjs';
-import {
-  performPluginUpdate,
-  scheduleSidecarRestart,
-  setSidecarRestartHandler,
-  syncCloudCatalog,
-} from './plugin-updater.mjs';
-import { getCloudStatus } from './pricing-catalog.mjs';
 import { buildTelemetryPayload, clearTelemetryBuilderMemo } from './telemetry-builder.mjs';
-import {
-  ensureDesktopLaunchEntriesConfigured,
-  triggerDesktopHostRelaunch,
-} from './desktop-launcher-config.mjs';
-import {
-  collectHostI18nUntranslatedFromActiveTargets,
-  ensureIdeRemoteDebuggingArgv,
-  getDefaultWindowBridgeStatus,
-  notifyHostI18nChanged,
-  notifyModelContextWindowsChanged,
-  notifyWindowOverlaySetting,
-  resolveDevToolsPortCandidates,
-  startDefaultWindowBridge,
-} from './window-bridge.mjs';
-import {
-  handleHostI18nGetRequest,
-  handleHostI18nPostAction,
-} from './host-i18n/index.mjs';
 import { getQuotaReservationLogSnapshot } from './quota-reservation.mjs';
-import { getSessionMigrationCatalog, migrateSessions } from './session-migrator.mjs';
-import {
-  ensureCliStatusLineConfigured,
-  getCliStatusLineRuntimeStatus,
-} from './cli-statusline-config.mjs';
 
 export const bootBundleVersion = computeRuntimeCodeVersion();
 
@@ -252,16 +207,6 @@ export async function executeTelemetryAction(data, opts = {}) {
     if (!isRemote && !lsRuntimeEndpoint.baseUrl) {
       await ensureLsEndpointDiscovered({ force: false });
     }
-    if (isRemote || lsRuntimeEndpoint.baseUrl) {
-      if (force && Date.now() - cloudSyncState.lastAttemptMs > 15_000) {
-        await Promise.race([
-          syncCloudCatalog({ force: true }).catch(() => {}),
-          new Promise((r) => setTimeout(r, 1200)),
-        ]);
-      } else {
-        syncCloudCatalog({ force: false }).catch(() => {});
-      }
-    }
   }
   const rawScope = String(data?.scope || '').trim();
   const scope =
@@ -289,11 +234,7 @@ export async function executeTelemetryAction(data, opts = {}) {
       bootBundleVersion &&
       String(computeRuntimeCodeVersion()) !== String(bootBundleVersion)
     ) {
-      if (typeof onRestart === 'function') {
-        onRestart();
-      } else {
-        scheduleSidecarRestart(150);
-      }
+      onRestart?.();
     }
     throw err;
   } finally {
@@ -304,11 +245,7 @@ export async function executeTelemetryAction(data, opts = {}) {
     payload?.uiBundleVersion &&
     String(payload.uiBundleVersion) !== String(bootBundleVersion)
   ) {
-    if (typeof onRestart === 'function') {
-      onRestart();
-    } else {
-      scheduleSidecarRestart(150);
-    }
+    onRestart?.();
   }
   const isScopedConsumptionPayload =
     payload?.scope === 'consumption' || payload?.scope === 'consumption-presets';
@@ -368,7 +305,6 @@ export function executeSettingsAction(data) {
     ...current,
     ...payload,
     modernUi: nextModernUi,
-    modelContextWindows: current.modelContextWindows,
     weeklyTokenBudget: sanitizePositiveSettingNumber(
       payload.weeklyTokenBudget ?? payload.weeklyTokenLimit,
       current.weeklyTokenBudget
@@ -390,34 +326,13 @@ export function executeSettingsAction(data) {
       body: JSON.stringify({ ok: false, error: 'Failed to persist settings' }),
     };
   }
-  const prevMountMode = normalizeWindowMountMode(
-    current.windowMountMode,
-    current.enableWindowOverlay
-  );
-  const contextWindowScopeChanged =
-    (updated.contextWindowMainEnabled !== false) !== (current.contextWindowMainEnabled !== false) ||
-    (updated.contextWindowSwarmEnabled === true) !== (current.contextWindowSwarmEnabled === true);
   const affectsBackendTelemetry =
     updated.weeklyLimitMode !== current.weeklyLimitMode ||
     updated.weeklyTokenBudget !== current.weeklyTokenBudget ||
-    updated.weeklyCostBudget !== current.weeklyCostBudget ||
-    updated.enableWindowOverlay !== (current.enableWindowOverlay !== false) ||
-    updated.windowMountMode !== prevMountMode ||
-    contextWindowScopeChanged;
+    updated.weeklyCostBudget !== current.weeklyCostBudget;
   inFlightRequests.clear();
   if (affectsBackendTelemetry) {
     clearTelemetryBuilderMemo();
-  }
-  if (
-    updated.enableWindowOverlay !== (current.enableWindowOverlay !== false) ||
-    updated.windowMountMode !== prevMountMode
-  ) {
-    void notifyWindowOverlaySetting(updated.enableWindowOverlay);
-  } else if (contextWindowScopeChanged) {
-    void notifyModelContextWindowsChanged();
-  }
-  if ((updated.enableCliStatusLine !== false) !== (current.enableCliStatusLine !== false)) {
-    ensureCliStatusLineConfigured({ enabled: updated.enableCliStatusLine !== false });
   }
   if (
     typeof standalonePortListener === 'function' &&
@@ -439,82 +354,6 @@ export function executeSettingsAction(data) {
   };
 }
 
-export async function executeModelContextWindowAction(data, opts = {}) {
-  const epCtx = resolveActionEndpoint(data, opts);
-  if (!epCtx.ok) {
-    return buildEndpointErrorResponse(epCtx);
-  }
-  const { modelId, option } = data || {};
-  const respond = (status, payload) => ({
-    status,
-    contentType: 'application/json',
-    headers: { 'Cache-Control': 'no-store' },
-    body: JSON.stringify(payload),
-  });
-  if (!isContextWindowSettingId(modelId) || (option !== null && !isContextWindowOption(option))) {
-    return respond(400, { error: 'Invalid model context window' });
-  }
-
-  async function loadGroupsForEndpoint(targetEndpoint) {
-    const [{ userStatus }, catalog] = await Promise.all([
-      callLsRpc('GetUserStatus', {}, 5000, targetEndpoint),
-      getContextModelCatalog(targetEndpoint),
-    ]);
-    const configs = userStatus?.cascadeModelConfigData?.clientModelConfigs;
-    if (!Array.isArray(configs) || configs.length === 0) return null;
-    const models = getContextWindowModels(configs, catalog);
-    return getContextWindowGroups(models);
-  }
-
-  let group;
-  let verifiedHostConfigs = false;
-  trackEndpointRequestStart(epCtx.endpoint);
-  try {
-    let groups = null;
-    try {
-      groups = await loadGroupsForEndpoint(epCtx.endpoint);
-    } catch {
-      groups = null;
-    }
-    if (epCtx.isRemote && !groups) {
-      // 仅在远端 RPC 异常或未返回模型配置时安全回退本机校验；远端已成功返回时绝不放宽其档位限制
-      try {
-        groups = await loadGroupsForEndpoint(null);
-      } catch {
-        groups = null;
-      }
-    }
-    if (Array.isArray(groups)) {
-      verifiedHostConfigs = true;
-      group = groups.find(({ id }) => id === modelId);
-    }
-  } finally {
-    trackEndpointRequestEnd(epCtx.endpoint);
-  }
-  if (!verifiedHostConfigs) {
-    if (option !== null || modelId.startsWith('model:')) {
-      return respond(503, { error: 'Unable to verify the host model configuration' });
-    }
-  }
-  if (option !== null && (!group || resolveContextWindowOption(group, option) === null)) {
-    return respond(400, { error: 'This context window is not available for the selected model' });
-  }
-  const current = loadSettings();
-  for (const id of group?.members || []) delete current.modelContextWindows[id];
-  if (option === null) {
-    delete current.modelContextWindows[modelId];
-  } else {
-    current.modelContextWindows[modelId] = option;
-  }
-  if (!saveJson(SETTINGS_FILE, current)) {
-    return respond(500, { error: 'Failed to persist model context window' });
-  }
-  inFlightRequests.clear();
-  clearTelemetryBuilderMemo();
-  void notifyModelContextWindowsChanged();
-  return respond(200, { modelContextWindows: current.modelContextWindows });
-}
-
 export function executeResetSettingsAction() {
   const current = loadSettings();
   const updated = createDefaultSettingsObject();
@@ -529,25 +368,6 @@ export function executeResetSettingsAction() {
   }
   inFlightRequests.clear();
   clearTelemetryBuilderMemo();
-  const prevMountMode = normalizeWindowMountMode(
-    current.windowMountMode,
-    current.enableWindowOverlay
-  );
-  if (
-    updated.enableWindowOverlay !== (current.enableWindowOverlay !== false) ||
-    updated.windowMountMode !== prevMountMode
-  ) {
-    void notifyWindowOverlaySetting(updated.enableWindowOverlay);
-  } else if (
-    Object.keys(current.modelContextWindows).length ||
-    current.contextWindowMainEnabled === false ||
-    current.contextWindowSwarmEnabled === true
-  ) {
-    void notifyModelContextWindowsChanged();
-  }
-  if ((updated.enableCliStatusLine !== false) !== (current.enableCliStatusLine !== false)) {
-    ensureCliStatusLineConfigured({ enabled: updated.enableCliStatusLine !== false });
-  }
   if (
     typeof standalonePortListener === 'function' &&
     Number(updated.standalonePort || 0) !== Number(current.standalonePort || 0)
@@ -605,251 +425,6 @@ export function executeRebuildCacheAction(data = undefined, opts = {}) {
   };
 }
 
-export async function executeCloudSyncAction() {
-  const cloudStatus = await syncCloudCatalog({ force: true });
-  clearTelemetryBuilderMemo();
-  return {
-    status: 200,
-    contentType: 'application/json',
-    headers: { 'Cache-Control': 'no-store' },
-    body: JSON.stringify({ ok: !cloudStatus.lastSyncError, cloudStatus }),
-  };
-}
-
-export async function executePluginUpdateAction() {
-  const result = await performPluginUpdate({ isAuto: false });
-  return {
-    status: 200,
-    contentType: 'application/json',
-    headers: { 'Cache-Control': 'no-store' },
-    body: JSON.stringify({ ...result, cloudStatus: getCloudStatus() }),
-  };
-}
-
-const NONCE_PROTECTED_ACCOUNT_ACTIONS = new Set([
-  'save',
-  'capture',
-  'switch',
-  'remove',
-  'loginStart',
-  'setPassword',
-  'unlockVault',
-  'lockVault',
-  'changePassword',
-  'disablePassword',
-  'resetVault',
-]);
-
-export async function executeAccountCredentialAction(data, opts = {}) {
-  const epCtx = resolveActionEndpoint(data, opts);
-  if (!epCtx.ok) {
-    return buildEndpointErrorResponse(epCtx);
-  }
-  if (epCtx.isRemote) {
-    return {
-      status: 200,
-      contentType: 'application/json',
-      headers: { 'Cache-Control': 'no-store' },
-      body: JSON.stringify({ supported: false, accounts: [], error: 'unsupported' }),
-    };
-  }
-  const cleanData = stripEndpointField(data);
-  const action = cleanData?.action || 'list';
-  const riskAccepted =
-    opts?.bypassRiskCheck === true || loadSettings().accountSwitchRiskAccepted === true;
-  if (!riskAccepted) {
-    if (action !== 'list') {
-      return {
-        status: 200,
-        contentType: 'application/json',
-        headers: { 'Cache-Control': 'no-store' },
-        body: JSON.stringify({
-          error: 'riskNotAccepted',
-          actionNonce: issueAccountActionNonce(),
-        }),
-      };
-    }
-    const hostEmail = getLatestRecordedHostEmail();
-    return {
-      status: 200,
-      contentType: 'application/json',
-      headers: { 'Cache-Control': 'no-store' },
-      body: JSON.stringify({
-        supported: process.platform === 'win32',
-        riskLocked: true,
-        accounts: [],
-        selectedEmail: '',
-        quotas: {},
-        quotaHistory: getAccountQuotaHistoryPayload({
-          allowedEmails: hostEmail ? [hostEmail] : [],
-        }),
-        actionNonce: issueAccountActionNonce(),
-      }),
-    };
-  }
-  if (NONCE_PROTECTED_ACCOUNT_ACTIONS.has(action) && !verifyAccountActionNonce(cleanData?.actionNonce)) {
-    return {
-      status: 200,
-      contentType: 'application/json',
-      headers: { 'Cache-Control': 'no-store' },
-      body: JSON.stringify({
-        error: 'invalidActionNonce',
-        actionNonce: issueAccountActionNonce(),
-      }),
-    };
-  }
-  const result = await handleAccountCredentialAction({
-    ...(isPlainObject(cleanData) ? cleanData : {}),
-    action,
-    includeSecurity: true,
-  });
-  if (action === 'switch' && !result?.error) {
-    clearTelemetryBuilderMemo(LOCAL_ENDPOINT_ID);
-  }
-  const hostEmail = getLatestRecordedHostEmail();
-  const allowedHistoryEmails = Array.isArray(result?.accounts)
-    ? [...new Set([...result.accounts, ...(hostEmail ? [hostEmail] : [])])]
-    : hostEmail
-      ? [hostEmail]
-      : null;
-  const enriched =
-    result && typeof result === 'object'
-      ? {
-          ...result,
-          ...(action === 'list' || Array.isArray(result.accounts)
-            ? {
-                quotaHistory: getAccountQuotaHistoryPayload({
-                  allowedEmails: allowedHistoryEmails,
-                }),
-              }
-            : {}),
-          actionNonce: issueAccountActionNonce(),
-        }
-      : result;
-  return {
-    status: 200,
-    contentType: 'application/json',
-    headers: { 'Cache-Control': 'no-store' },
-    body: JSON.stringify(enriched),
-  };
-}
-
-export async function executeBridgeRelaunchAction() {
-  ensureIdeRemoteDebuggingArgv({ enabled: true });
-  const launchConfig = await ensureDesktopLaunchEntriesConfigured({ enabled: true }).catch(
-    () => null
-  );
-  const result = await triggerDesktopHostRelaunch({
-    stalePortFiles: resolveDevToolsPortCandidates(),
-    readOnlyShortcutPaths: launchConfig?.readOnlyPaths || [],
-  });
-  return {
-    status: result.ok ? 200 : Number(result.status || 500),
-    contentType: 'application/json',
-    headers: { 'Cache-Control': 'no-store' },
-    body: JSON.stringify(result),
-  };
-}
-
-export function executeCliStatusLineAction(rawAction) {
-  const action = String(rawAction || '').trim();
-  if (action !== 'force_install' && action !== 'clear_flags') {
-    return {
-      status: 400,
-      contentType: 'application/json',
-      headers: { 'Cache-Control': 'no-store' },
-      body: JSON.stringify({ ok: false, error: 'Unsupported CLI statusLine action' }),
-    };
-  }
-
-  let current = loadSettings();
-  if (action === 'force_install' && current.enableCliStatusLine === false) {
-    const nextSettings = normalizeFullSettings({
-      ...current,
-      enableCliStatusLine: true,
-    });
-    if (saveJson(SETTINGS_FILE, nextSettings)) {
-      current = nextSettings;
-    }
-  }
-
-  const result = ensureCliStatusLineConfigured({
-    enabled: true,
-    forceReplaceCustom: action === 'force_install',
-    preserveManagedFlags: false,
-  });
-  const cliStatusLine = getCliStatusLineRuntimeStatus();
-  const ok = Boolean(result?.updated || result?.alreadyConfigured || cliStatusLine.configured);
-  return {
-    status: ok ? 200 : 500,
-    contentType: 'application/json',
-    headers: { 'Cache-Control': 'no-store' },
-    body: JSON.stringify({
-      ok,
-      action,
-      result,
-      cliStatusLine,
-      settings: current,
-    }),
-  };
-}
-
-export function executeSessionMigrationCatalogAction(data = undefined, opts = {}) {
-  const epCtx = resolveActionEndpoint(data, opts);
-  if (!epCtx.ok) {
-    return buildEndpointErrorResponse(epCtx);
-  }
-  if (epCtx.isRemote) {
-    return {
-      status: 200,
-      contentType: 'application/json',
-      headers: { 'Cache-Control': 'no-store' },
-      body: JSON.stringify({
-        available: false,
-        sqliteSupported: false,
-        clients: [],
-        sessionsByClient: {},
-        desktopProjects: [],
-        error: 'unsupported_remote',
-      }),
-    };
-  }
-  const catalog = getSessionMigrationCatalog();
-  return {
-    status: 200,
-    contentType: 'application/json',
-    headers: { 'Cache-Control': 'no-store' },
-    body: JSON.stringify(catalog),
-  };
-}
-
-export function executeSessionMigrationMigrateAction(data = undefined, opts = {}) {
-  const epCtx = resolveActionEndpoint(data, opts);
-  if (!epCtx.ok) {
-    return buildEndpointErrorResponse(epCtx);
-  }
-  if (epCtx.isRemote) {
-    return {
-      status: 400,
-      contentType: 'application/json',
-      headers: { 'Cache-Control': 'no-store' },
-      body: JSON.stringify({ ok: false, error: 'unsupported_remote', results: [] }),
-    };
-  }
-  const cleanData = stripEndpointField(data);
-  const result = migrateSessions(cleanData);
-  if (result.migratedCount > 0) {
-    clearScannerRuntimeMemos(LOCAL_ENDPOINT_ID);
-    clearTelemetryBuilderMemo(LOCAL_ENDPOINT_ID);
-  }
-  return {
-    status: Number(result.status || (result.ok ? 200 : 400)),
-    contentType: 'application/json',
-    headers: { 'Cache-Control': 'no-store' },
-    body: JSON.stringify(result),
-  };
-}
-
 export function executeExportFileAction(data, opts = {}) {
   const result = writeLocalExportFile(data || {}, {
     ...(opts?.exportDir ? { overrideDir: opts.exportDir } : {}),
@@ -871,37 +446,6 @@ export function executeQuotaReservationLogAction() {
     contentType: 'application/json',
     headers: { 'Cache-Control': 'no-store' },
     body: JSON.stringify({ ok: true, ...snapshot }),
-  };
-}
-
-export async function executeHostI18nGetAction(opts = {}) {
-  const result = await handleHostI18nGetRequest({
-    bridgeStatus: getDefaultWindowBridgeStatus(),
-    ...(opts?.hostI18nManager ? { manager: opts.hostI18nManager } : {}),
-  });
-  return {
-    status: 200,
-    contentType: 'application/json',
-    headers: { 'Cache-Control': 'no-store' },
-    body: JSON.stringify(result),
-  };
-}
-
-export async function executeHostI18nPostAction(data = {}, opts = {}) {
-  const out = await handleHostI18nPostAction(isPlainObject(data) ? data : {}, {
-    bridgeStatus: getDefaultWindowBridgeStatus(),
-    onChanged: typeof opts?.onHostI18nChanged === 'function' ? opts.onHostI18nChanged : notifyHostI18nChanged,
-    collectFromTargets:
-      typeof opts?.collectHostI18nUntranslated === 'function'
-        ? opts.collectHostI18nUntranslated
-        : collectHostI18nUntranslatedFromActiveTargets,
-    ...(opts?.hostI18nManager ? { manager: opts.hostI18nManager } : {}),
-  });
-  return {
-    status: Number(out?.status || 200),
-    contentType: 'application/json',
-    headers: { 'Cache-Control': 'no-store' },
-    body: JSON.stringify(out?.payload || { ok: false, error: 'Invalid host-i18n response' }),
   };
 }
 
@@ -928,18 +472,6 @@ export async function dispatchBridgeApiRequest(pathname, method, data, opts = un
     case 'telemetry':
       return executeTelemetryAction(data, opts);
     case 'settings':
-      if (isPlainObject(data) && data.__bridgeAction === 'relaunch') {
-        return executeBridgeRelaunchAction();
-      }
-      if (isPlainObject(data) && typeof data.__cliStatusLineAction === 'string') {
-        return executeCliStatusLineAction(data.__cliStatusLineAction);
-      }
-      if (isPlainObject(data) && data.__sessionMigrationAction === 'catalog') {
-        return executeSessionMigrationCatalogAction(data, opts);
-      }
-      if (isPlainObject(data) && data.__sessionMigrationAction === 'migrate') {
-        return executeSessionMigrationMigrateAction(data.payload || data, opts);
-      }
       if (isPlainObject(data) && data.__exportFileAction === 'save') {
         return executeExportFileAction(data.payload || data, opts);
       }
@@ -949,46 +481,17 @@ export async function dispatchBridgeApiRequest(pathname, method, data, opts = un
       if (isPlainObject(data) && data.__quotaReservationAction === 'log') {
         return executeQuotaReservationLogAction();
       }
-      if (isPlainObject(data) && typeof data.__hostI18nAction === 'string') {
-        if (data.__hostI18nAction === 'get') {
-          return executeHostI18nGetAction(opts);
-        }
-        return executeHostI18nPostAction(
-          { ...(isPlainObject(data.payload) ? data.payload : {}), action: data.__hostI18nAction },
-          opts
-        );
-      }
       return executeSettingsAction(data);
-    case 'accounts_get':
-      return executeAccountCredentialAction(undefined, opts);
-    case 'accounts_update':
-      return executeAccountCredentialAction(data, opts);
-    case 'context_window':
-      return executeModelContextWindowAction(data, opts);
     case 'settings_reset':
       return executeResetSettingsAction();
     case 'cache_rebuild':
       return executeRebuildCacheAction(data, opts);
-    case 'cloud_sync':
-      return executeCloudSyncAction();
-    case 'plugin_update':
-      return executePluginUpdateAction();
-    case 'bridge_relaunch':
-      return executeBridgeRelaunchAction();
-    case 'session_migration_catalog':
-      return executeSessionMigrationCatalogAction(data, opts);
-    case 'session_migration_migrate':
-      return executeSessionMigrationMigrateAction(data, opts);
     case 'export_file':
       return executeExportFileAction(data, opts);
     case 'reveal_file':
       return executeRevealFileAction(data, opts);
     case 'quota_reservation_log':
       return executeQuotaReservationLogAction();
-    case 'host_i18n_get':
-      return executeHostI18nGetAction(opts);
-    case 'host_i18n_action':
-      return executeHostI18nPostAction(data, opts);
     default:
       return {
         status: 404,
@@ -999,49 +502,17 @@ export async function dispatchBridgeApiRequest(pathname, method, data, opts = un
 }
 
 /**
- * 启动进程级双栖窗口桥接器（兼容 Sidecar 环境与独立后台守护进程环境）。
+ * 启动进程级只读 Sidecar 运行时（仅执行本地 Language Server 端点发现，不注入任何宿主窗口）。
  *
  * @param {{ allowDynamicLs?: boolean, onRestart?: () => void }} [options]
  */
-export function bootWindowBridgeRuntime({ allowDynamicLs = false, onRestart = null } = {}) {
+export function bootWindowBridgeRuntime({ allowDynamicLs = false } = {}) {
   if (lsRuntimeEndpoint.addr === 'test.invalid') return null;
   if (!allowDynamicLs && !lsRuntimeEndpoint.addr) return null;
 
-  const bootSettings = loadSettings();
-  ensureCliStatusLineConfigured({ enabled: bootSettings.enableCliStatusLine !== false });
-  if (allowDynamicLs && bootSettings.accountSwitchRiskAccepted === true) {
-    setTimeout(() => {
-      void warmAccountPublicListCache();
-    }, 80).unref?.();
+  if (!lsRuntimeEndpoint.baseUrl) {
+    ensureLsEndpointDiscovered({ force: false }).catch(() => {});
   }
-
-  const triggerRestart =
-    typeof onRestart === 'function' ? onRestart : () => scheduleSidecarRestart(150);
-  if (typeof onRestart === 'function') {
-    setSidecarRestartHandler(onRestart);
-  }
-
-  if (lsRuntimeEndpoint.baseUrl) {
-    syncCloudCatalog({ force: false }).catch(() => {});
-  } else {
-    ensureLsEndpointDiscovered({ force: false })
-      .then((ok) => {
-        if (ok) {
-          syncCloudCatalog({ force: false }).catch(() => {});
-        }
-      })
-      .catch(() => {});
-  }
-
-  return startDefaultWindowBridge({
-    handleApiRequest: (pathname, method, data, ctx) =>
-      dispatchBridgeApiRequest(pathname, method, data, {
-        onRestart: triggerRestart,
-        ...(ctx?.endpointId !== undefined ? { endpointId: ctx.endpointId } : {}),
-      }),
-    readAssetFn: readLocalAsync,
-    bootBundleVersion,
-    onVersionDrift: triggerRestart,
-  });
+  return null;
 }
 
