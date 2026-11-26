@@ -291,7 +291,7 @@ export const SettingsGeneralTab = defineComponent({
       const curVer = cs.currentPluginVersion || '1.5.5';
       const modeTag = cs.installMode === 'git' ? 'Git' : 'ZIP';
       patchText(versionVal, `v${curVer}`);
-      patchText(versionSub, t('settings.gen.updateOffSub', { mode: modeTag }));
+      patchText(versionSub, t('settings.gen.readOnlySub', { mode: modeTag }));
     }
 
     function refreshLabels() {

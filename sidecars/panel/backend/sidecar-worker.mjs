@@ -1,10 +1,10 @@
 /**
  * @fileoverview Hot-reloadable backend Worker runtime (`sidecar-worker.mjs`) for `main.mjs`.
  *
- * Isolates all ESM backend modules (`api-actions.mjs`, `telemetry-builder.mjs`, `window-bridge.mjs`,
- * `pricing-catalog.mjs`, etc.) inside a dedicated V8 Worker isolate so plugin updates (in-app Git/ZIP
- * or external file overwrite while Antigravity is open) can tear down and respawn a fresh Worker
- * without ever exiting the parent `SidecarApp` process or losing its host-assigned HTTP port.
+ * Isolates all ESM backend modules (`api-actions.mjs`, `telemetry-builder.mjs`,
+ * `pricing-catalog.mjs`, etc.) inside a dedicated V8 Worker isolate so file edits or plugin reloads
+ * while Antigravity is open can tear down and respawn a fresh Worker without exiting the parent
+ * `SidecarApp` process or losing its host-assigned HTTP port.
  */
 
 import { parentPort } from 'node:worker_threads';

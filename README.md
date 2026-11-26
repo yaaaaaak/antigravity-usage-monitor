@@ -23,7 +23,7 @@ English · [简体中文](README.zh-CN.md)
 - **Quota Pool Tracking**: Reads 5-hour and weekly quota pools (`Gemini`, `Gemini 4 Argon`, `Gemini 4 Carbon`, `Claude & GPT`) and reset timers from the local Language Server loopback RPC, with experimental lease reservation estimation.
 - **Call Details & Historical Usage**: Sortable **By Step** and **By Model** views, LOESS throughput/TTFT fit charts, anomaly/compaction highlights, hourly/daily trend charts (and `>90d` calendar heatmap), plus Model / Project / Session rankings.
 - **Exports & Preferences**: Exports `.xlsx` workbooks and Markdown summaries, supports `zh-CN` / `en-US` / `auto` UI language, Modern UI, font scaling, theme accents, and JSON preference backup/import.
-- **100% Offline & Read-Only**: Reads local SQLite + WAL, `annotations/*.pbtxt`, `transcript.jsonl`, and local [`pricing-catalog.json`](pricing-catalog.json) with zero external network calls and zero modifications to host binaries or system configuration.
+- **100% Offline & Read-Only**: Reads local SQLite + WAL, `annotations/*.pbtxt`, `transcript.jsonl`, and local [`pricing-catalog.json`](pricing-catalog.json) with zero external network calls, zero modifications to host binaries, and no automatic external config writes (CLI `statusLine` is only updated if you manually run `--install`).
 
 ---
 

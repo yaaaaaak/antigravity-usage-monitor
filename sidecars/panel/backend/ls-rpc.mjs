@@ -2,11 +2,8 @@
  * @fileoverview Antigravity Language Server Connect RPC 客户端与官方配额摘要缓存。
  *
  * 负责：
- * 1. 向本地或 SSH 远端窗口对应的 Language Server 发起带 CSRF 鉴权与超时保护的 Connect RPC 调用 (`callLsRpc`)；
- * 2. 对远端 SSH 端点采用双层传输：
- *    - Tier-1：严格限定回环地址 (`127.0.0.1`/`localhost`/`::1`) 的 HTTP/HTTPS 直连（HTTPS 仅对回环允许宿主自签证书）；
- *    - Tier-2：Tier-1 不可用或鉴权依赖 Electron Partition Cookie / 2.33.0+ 省略 `csrfToken` 时，
- *      自动熔断并回退至窗口内同源 `window.fetch` / `/connect-websocket`（通过 CDP 按需执行）；
+ * 1. 向本机 Language Server 发起带 CSRF 鉴权与超时保护的只读 Connect RPC 调用 (`callLsRpc`)；
+ * 2. 严格限定回环地址 (`127.0.0.1` / `localhost` / `::1`) 的 HTTP/HTTPS 直连（HTTPS 仅对回环允许宿主自签证书）；
  * 3. 拉取并按端点隔离缓存 `RetrieveUserQuotaSummary` 官方实时配额摘要与 `GetAvailableModels` 模型目录。
  */
 

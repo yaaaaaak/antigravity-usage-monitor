@@ -1751,126 +1751,8 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
   // Preferences (3-Tab Modular Settings)
   'settings.subTab.general': '常规',
   'settings.subTab.structure': '结构',
-  'settings.subTab.account': '账号',
   'settings.subTab.other': '其他',
   'settings.subTab.aria': '偏好设置分类切换',
-  'settings.account.current': '当前账号',
-  'settings.account.signedOut': '未登录',
-  'settings.account.unknown': '暂未获取账号状态',
-  'settings.account.email': '账号邮箱',
-  'settings.account.googleLogin': '使用 Google 登录',
-  'settings.account.loginHint': '通过浏览器登录 Google，完成后账号会自动添加到列表。',
-  'settings.account.loginWaiting': '请在浏览器中选择 Google 账号并完成授权，完成后这里会自动更新。',
-  'settings.account.loginFinishing': '授权已收到，正在保存账号…',
-  'settings.account.loginSuccess': '登录成功，账号已添加。',
-  'settings.account.loginCancelled': '已取消本次登录。',
-  'settings.account.loginExpired': '登录已超时，请重新点击「使用 Google 登录」。',
-  'settings.account.loginDenied': 'Google 授权已取消，请重新登录。',
-  'settings.account.loginStartFailed': '未能开始登录，请重试。',
-  'settings.account.loginExchangeFailed': '未能完成登录，请检查网络后重新授权。',
-  'settings.account.openLoginPage': '重新打开 Google 授权页面',
-  'settings.account.cancelLogin': '取消登录',
-  'settings.account.importExisting': '导入已有凭证',
-  'settings.account.credential': 'OAuth 凭证',
-  'settings.account.credentialPlaceholder': '粘贴 1// 刷新令牌或 OAuth JSON…',
-  'settings.account.importHint': '粘贴 Antigravity 的刷新令牌或含 refresh_token 的 OAuth JSON。插件会验证账号邮箱，并在本机加密保存。',
-  'settings.account.save': '导入凭证',
-  'settings.account.capture': '保存当前凭证',
-  'settings.account.reload': '刷新列表',
-  'settings.account.switch': '切换并重启',
-  'settings.account.switchHint': '切换会关闭并重新打开 Antigravity App 和共享登录的 IDE，请先保存工作。',
-  'settings.account.restarting': '正在重启 Antigravity 并应用所选账号…',
-  'settings.account.switchStartFailed': '未能启动切号，请刷新列表后重试。',
-  'settings.account.clientCloseFailed': 'Antigravity 未能完全退出，切换未完成。',
-  'settings.account.clientRestartFailed': '凭证已更新，但自动重新打开失败，请手动打开 Antigravity。',
-  'settings.account.remove': '移除',
-  'settings.account.active': '当前使用',
-  'settings.account.savedBadge': '已备份',
-  'settings.account.written': '凭证已写入',
-  'settings.account.pending': '已写入 {email} 的凭证，等待宿主更新。如果一直未更新，请重开当前 Antigravity。',
-  'settings.account.savedCredentials': '已保存的账号',
-  'settings.account.empty': '暂无已保存的凭证。',
-  'settings.account.loading': '正在读取已保存的凭证…',
-  'settings.account.saved': '凭证已保存。',
-  'settings.account.removed': '已移除保存的凭证。',
-  'settings.account.switched': '已切换账号，正在刷新当前额度。',
-  'settings.account.switching': '正在验证凭证并准备重启…',
-  'settings.account.verifying': '正在验证凭证所属账号…',
-  'settings.account.loadQuota': '查额度',
-  'settings.account.loadingQuota': '查询中…',
-  'settings.account.refreshFreqAria': '非当前账号配额刷新间隔',
-  'settings.account.refresh10m': '10 分钟',
-  'settings.account.refresh30m': '30 分钟',
-  'settings.account.refresh1h': '1 小时',
-  'settings.account.refresh3h': '3 小时',
-  'settings.account.refresh6h': '6 小时',
-  'settings.account.refresh12h': '12 小时',
-  'settings.account.refresh24h': '24 小时',
-  'settings.account.emptyCredentialQuota': '这个账号暂无可显示的额度池。',
-  'settings.account.quota': '额度池剩余',
-  'settings.account.quota5h': '5 小时 {percent}%',
-  'settings.account.quotaWeekly': '每周 {percent}%',
-  'settings.account.noQuota': '暂未获取当前账号的额度池。',
-  'settings.account.quotaStale': '额度刷新失败，显示的是当前账号上次获取的数据。',
-  'settings.account.unsupported': '凭证切换目前支持 Windows 上的 Antigravity 共享登录。',
-  'settings.account.invalidEmail': '请先选择一个已保存的账号。',
-  'settings.account.invalidCredential': '请输入有效的 Antigravity 个人账号 OAuth 凭证。',
-  'settings.account.credentialTooLarge': '凭证超过 Windows 凭据管理器的 2560 字节上限。',
-  'settings.account.notFound': '该凭证已移除，请刷新列表。',
-  'settings.account.noCurrentCredential': '暂时无法读取当前账号的共享凭证。',
-  'settings.account.busy': '另一个窗口正在操作凭证，请稍后重试。',
-  'settings.account.storeFailed': '凭证操作失败，请重试。',
-  'settings.account.rollbackFailed': '凭证写入和回滚均失败。请在 Antigravity 中确认当前账号后再继续。',
-  'settings.account.credentialAccessDenied': 'Windows 拒绝访问凭据管理器。请在当前 Windows 用户会话中打开 Antigravity 后重试。',
-  'settings.account.credentialChanged': '这份凭证已在其他窗口更新，请刷新列表后重试。',
-  'settings.account.credentialRejected': 'Google 未接受此凭证。请检查令牌是否属于 Antigravity 且仍然有效。',
-  'settings.account.identityMismatch': '凭证所属账号跟宿主或保存的账号不一致，请重新导入该凭证。',
-  'settings.account.oauthClientUnavailable': '未能从本机 Antigravity 读取 OAuth 客户端配置。',
-  'settings.account.oauthUnavailable': '暂时无法完成 Google OAuth 验证，请检查网络后重试。',
-  'settings.account.quotaUnavailable': '暂时无法取得此账号的额度，请稍候重试。',
-  'settings.account.switchConfirm': '确认切换',
-  'settings.account.removeConfirm': '确认移除',
-  'settings.account.pwdBtnSet': '二级密码',
-  'settings.account.pwdBtnManage': '密码设置',
-  'settings.account.lockNow': '锁定',
-  'settings.account.lockNowTip': '立即锁定凭证库',
-  'settings.account.unlockBtn': '解锁',
-  'settings.account.unlockPlaceholder': '输入二级密码解锁…',
-  'settings.account.vaultLockedHint': '凭证库已加密锁定，输入二级密码后可切换账号、管理凭证和刷新后台配额。',
-  'settings.account.forgotPwdToggle': '忘记密码？',
-  'settings.account.resetVaultHint': '二级密码采用真实密钥派生加密，遗忘后无法解密旧备份（不影响当前正在使用的账号），可清空凭证库后重新添加。',
-  'settings.account.resetVaultBtn': '清空凭证库',
-  'settings.account.resetVaultConfirm': '确认清空重置',
-  'settings.account.pwdTabChange': '修改密码',
-  'settings.account.pwdTabDisable': '关闭密码',
-  'settings.account.pwdCurrentPlaceholder': '当前二级密码…',
-  'settings.account.pwdNewPlaceholder': '设置二级密码（4~128 位）…',
-  'settings.account.pwdConfirmPlaceholder': '再次确认密码…',
-  'settings.account.pwdEnableSubmit': '启用加密',
-  'settings.account.pwdChangeSubmit': '更新密码',
-  'settings.account.pwdDisableSubmit': '关闭保护',
-  'settings.account.pwdSetHint': '使用二级密码对所有已存刷新令牌追加一层加密，每次启动首次操作时解锁一次；请牢记密码，遗忘后无法找回备份。',
-  'settings.account.pwdManageHint': '验证当前二级密码后可更换新密码，或退回系统默认加密。',
-  'settings.account.pwdEnabledToast': '已启用二级密码加密。',
-  'settings.account.pwdChangedToast': '二级密码已更新。',
-  'settings.account.pwdDisabledToast': '已关闭二级密码保护。',
-  'settings.account.vaultUnlockedToast': '凭证库已解锁。',
-  'settings.account.vaultLockedToast': '凭证库已锁定。',
-  'settings.account.vaultResetToast': '凭证库已清空重置。',
-  'settings.account.vaultLocked': '请先输入二级密码解锁凭证库。',
-  'settings.account.wrongPassword': '二级密码不正确，请核对后重试。',
-  'settings.account.invalidPassword': '密码长度需在 4 到 128 个字符之间且不能全为空格。',
-  'settings.account.passwordMismatch': '两次输入的密码不一致。',
-  'settings.account.passwordRateLimited': '密码连续输错次数过多，请稍候再试。',
-  'settings.account.vaultDecryptFailed': '凭证解密校验失败，请确认密码或重置凭证库。',
-  'settings.account.invalidActionNonce': '安全校验令牌已过期，请重试。',
-  'settings.account.riskNotAccepted': '请先确认并接受非官方能力风险提示。',
-  'settings.account.riskBody': 'Google 官方并未授权在 Antigravity App / IDE 中通过第三方插件导入、保存、切换账号凭证或后台查询多账号配额。擅自启用可能导致 Antigravity 或 GCP 服务被禁用，甚至触发账号封禁；启用该功能即默认由你自行承担全部风险。你最好清楚自己在做什么！',
-  'settings.account.trendTitle': '额度变化',
-  'settings.account.trendWinAria': '配额窗口切换',
-  'settings.account.win5h': '5 小时',
-  'settings.account.winWeekly': '每周',
-  'settings.account.trendEmpty': '当前时间范围内暂无配额记录。',
   'settings.saving': '保存中…',
   'settings.saved': '已保存',
   'settings.saveFailed': '保存失败',
@@ -1901,78 +1783,14 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
   'settings.gen.modernUiOff': '关闭',
   'settings.gen.modernUiOn': '开启',
   'settings.gen.modernUiHint': '去除大部分线框，采用柔和分层底色及更流畅的现代过渡动画',
-  'settings.gen.updateTitle': '版本更新',
-  'settings.gen.updateMode': '更新方式',
-  'settings.gen.updateManual': '仅提示新版本，手动更新',
-  'settings.gen.updateAuto': '自动更新',
-  'settings.gen.updateOff': '关闭更新',
   'settings.gen.pricingLabel': '价格表',
   'settings.gen.versionLabel': '当前版本',
   'settings.gen.modelCount': '{count} 个模型',
-  'settings.gen.srcRemote': '云端同步',
   'settings.gen.srcLocal': '本地文件',
   'settings.gen.srcDefault': '内置默认',
-  'settings.gen.syncAt': '更新于 {time}',
   'settings.gen.pubAt': '发布于 {date}',
   'settings.gen.defaultPricing': '默认价格',
-  'settings.gen.syncBtn': '更新价格表',
-  'settings.gen.syncingBtn': '更新中…',
-  'settings.gen.syncingMsg': '正在同步价格表…',
-  'settings.gen.syncedMsg': '价格表已更新 ({count} 个模型)',
-  'settings.gen.syncFallbackMsg': '连接超时，使用本地价格表',
-  'settings.gen.checkUpdateBtn': '检查更新',
-  'settings.gen.checkingBtn': '检查中…',
-  'settings.gen.checkingMsg': '正在检查新版本…',
-  'settings.gen.checkFailedMsg': '检查失败：{err}',
-  'settings.gen.upToDateMsg': '当前已是最新版本 (v{ver})',
-  'settings.gen.downloadingMsg': '正在下载更新…',
-  'settings.gen.updatedRestartMsg': '更新完成，正在重启面板…',
-  'settings.gen.updateSkippedMsg': '未执行更新',
-  'settings.gen.updateFailedMsg': '更新失败',
-  'settings.gen.canUpgradeSub': '可升级至 v{ver} ({mode})',
-  'settings.gen.upgradeToBtn': '升级至 v{ver}',
-  'settings.gen.manualUpgradeBtn': '手动升级 v{ver}',
-  'settings.gen.updateOffSub': '已关闭更新提醒 ({mode})',
-  'settings.gen.latestSub': '已是最新 ({mode})',
-
-  // Preferences -> General Tab -> Antigravity Host UI Language (decoupled Host I18n)
-  'settings.hostI18n.title': 'Antigravity 界面语言',
-  'settings.hostI18n.langLabel': '目标语言',
-  'settings.hostI18n.langOff': '原始语言（不翻译）',
-  'settings.hostI18n.langHint': '从仓库按需独立下载语言包并在渲染层无损应用，不修改宿主安装包，不影响聊天内容与代码',
-  'settings.hostI18n.optInstalled': '已下载 v{ver}',
-  'settings.hostI18n.optRemote': '仓库拉取 · {size}',
-  'settings.hostI18n.refreshManifestTip': '刷新仓库语言包清单',
-  'settings.hostI18n.refreshingManifestMsg': '正在拉取语言清单…',
-  'settings.hostI18n.manifestSyncedMsg': '已更新清单（{count} 个语言包）',
-  'settings.hostI18n.manifestFailedMsg': '拉取语言清单失败，请检查网络或代理',
-  'settings.hostI18n.depthLabel': '翻译深度',
-  'settings.hostI18n.depthLight': '浅度',
-  'settings.hostI18n.depthDeep': '深度',
-  'settings.hostI18n.depthLightHint': '浅度模式：保留 MCP、Skill、Workspace、Subagent、Swarm、Diff、Terminal 等高频英文术语及模型名称，仅翻译常规界面',
-  'settings.hostI18n.depthDeepHint': '深度模式：将常见工程术语一并译为目标语言（如工作区、子代理、蜂群、终端、沙箱），仅保留模型名与命令',
-  'settings.hostI18n.downloadingMsg': '正在下载 {locale} 语言包…',
-  'settings.hostI18n.downloadedAndAppliedMsg': '语言包已下载校验并生效',
-  'settings.hostI18n.appliedMsg': '已切换并即时生效',
-  'settings.hostI18n.disabledMsg': '已关闭翻译并还原原始界面',
-  'settings.hostI18n.depthSwitchedMsg': '已热切换翻译深度',
-  'settings.hostI18n.packUpdatedMsg': '语言包已更新并重新应用',
-  'settings.hostI18n.cacheRemovedMsg': '已删除本地语言包缓存',
-  'settings.hostI18n.actionFailed': '语言包操作失败，请重试',
-  'settings.hostI18n.entriesCount': '{count} 条词条',
-  'settings.hostI18n.appliedWindows': '已应用 {count} 窗口',
-  'settings.hostI18n.updatePackBtn': '更新至 v{ver}',
-  'settings.hostI18n.redownloadBtn': '检查更新',
-  'settings.hostI18n.removeCacheBtn': '删除缓存',
-  'settings.hostI18n.devToolsTitle': '词条采集与多语言扩展',
-  'settings.hostI18n.devToolsHint': '仅扫描当前打开的 Antigravity 界面控件中未命中的英文短语（自动排除聊天正文与代码），便于补全漏翻词条或制作新语言包',
-  'settings.hostI18n.collectBtn': '采集未翻译 UI 文案',
-  'settings.hostI18n.collectingBtn': '采集中…',
-  'settings.hostI18n.collectedResult': '共采集到 {count} 条待翻译 UI 文案（扫描 {targets} 个窗口）',
-  'settings.hostI18n.collectedEmpty': '当前页面未检测到待翻译的英文 UI 短语',
-  'settings.hostI18n.collectFailed': '采集失败，请确认已开启调试端口并打开主窗口',
-  'settings.hostI18n.copyJsonBtn': '复制 JSON',
-  'settings.hostI18n.exportJsonBtn': '导出 JSON',
+  'settings.gen.readOnlySub': '本地只读监控 ({mode})',
 
   // Preferences -> Structure Tab
   'settings.str.thirdTabAria': '结构子菜单切换',
@@ -1983,31 +1801,6 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
   'settings.str.previewMountSidebarHint': '当前为仅侧边栏模式，主窗口不挂载胶囊；切回顶部栏或输入框挂载后将按上方样式呈现',
   'settings.str.mountSection': '挂载胶囊',
   'settings.str.mountBadge': '{count}/5 项',
-  'settings.str.mountMode': '面板挂载方式',
-  'settings.str.mountDual': '双栖挂载 (顶部栏 + 侧边栏)',
-  'settings.str.mountComposer': '输入框挂载 (输入框 + 侧边栏)',
-  'settings.str.mountSidebar': '仅侧边栏',
-  'settings.bridge.restartTitle': '已自动补齐启动参数，重启一次即可启用悬浮胶囊',
-  'settings.bridge.ctxRestartTitle': '已自动补齐启动参数，重启一次即可激活上下文覆写',
-  'settings.bridge.restartBody': '已自动为快捷方式、自启项及协议关联写入 --remote-debugging-port=0（后续通过常规快捷方式打开均自动生效）。点击下方按钮即可退出后台进程并立即生效。',
-  'settings.bridge.readOnlyTitle': '公共桌面快捷方式受权限保护，授权重启即可生效',
-  'settings.bridge.ctxReadOnlyTitle': '公共桌面快捷方式受权限保护，授权重启即可激活上下文覆写',
-  'settings.bridge.readOnlyBody': '个人启动项已配好，但公共桌面或开始菜单快捷方式需管理员权限修改。点击下方按钮并在系统弹窗中确认授权，即可一次性修补公共图标并带参重开（后续日常打开均自动生效）。',
-  'settings.bridge.macTitle': '当前会话未开启调试端口，一键重开即可启用挂载',
-  'settings.bridge.ctxMacTitle': '当前会话未开启调试端口，一键重开即可激活上下文覆写',
-  'settings.bridge.noPortTitle': '未检测到本地调试端口，主窗口挂载暂未生效',
-  'settings.bridge.unreachableTitle': '本地调试端口未就绪，主窗口挂载暂未生效',
-  'settings.bridge.ctxTitle': '未连通本地调试通道，上下文窗口覆写暂未注入',
-  'settings.bridge.guideWin': 'Antigravity 2.33.0+ 默认不再开启调试端口。点击「立即重启并启用挂载」即可自动补齐快捷方式参数、退出托盘后台并带参重启生效。',
-  'settings.bridge.guideMac': '受 macOS 应用签名限制，从 Dock 直接冷启动默认不带调试端口参数。点击下方按钮即可一键带参重开恢复（日常仅关窗不完全退出 Cmd+Q 则持续有效）。',
-  'settings.bridge.guideLinux': 'Antigravity 2.33.0+ 默认不再开启调试端口。点击「立即重启并启用挂载」即可自动写入 .desktop 启动器并重启生效。',
-  'settings.bridge.relaunchBtn': '立即重启并启用挂载',
-  'settings.bridge.relaunchAuthBtn': '授权修补并立即重启',
-  'settings.bridge.relaunchingBtn': '正在重启客户端...',
-  'settings.bridge.relaunchFailed': '自动重启失败，请从托盘退出后重试',
-  'settings.bridge.dismissAria': '暂时关闭提示',
-  'settings.bridge.copyFlagBtn': '复制 {cmd}',
-  'settings.bridge.copiedBtn': '已复制启动参数',
   'settings.str.popoverWidthLabel': '悬浮面板宽度',
   'settings.str.popoverWidthAuto': '自适应',
   'settings.str.popoverWidthCustom': '指定宽度',
@@ -2782,125 +2575,7 @@ const I18N_MESSAGES_EN_US = Object.freeze({
   // Preferences (3-Tab Modular Settings)
   'settings.subTab.general': 'General',
   'settings.subTab.structure': 'Structure',
-  'settings.subTab.account': 'Account',
   'settings.subTab.other': 'Other',
-  'settings.account.current': 'Current account',
-  'settings.account.signedOut': 'Signed out',
-  'settings.account.unknown': 'Account status unavailable',
-  'settings.account.email': 'Account email',
-  'settings.account.googleLogin': 'Sign in with Google',
-  'settings.account.loginHint': 'Sign in with Google in your browser. The account will appear in this list automatically.',
-  'settings.account.loginWaiting': 'Choose a Google account and complete authorization in your browser. This list will update automatically.',
-  'settings.account.loginFinishing': 'Authorization received. Saving the account…',
-  'settings.account.loginSuccess': 'Signed in. The account has been added.',
-  'settings.account.loginCancelled': 'Sign-in cancelled.',
-  'settings.account.loginExpired': 'Sign-in expired. Click Sign in with Google to try again.',
-  'settings.account.loginDenied': 'Google authorization was cancelled. Try signing in again.',
-  'settings.account.loginStartFailed': 'Sign-in could not start. Try again.',
-  'settings.account.loginExchangeFailed': 'Sign-in could not finish. Check your connection and authorize again.',
-  'settings.account.openLoginPage': 'Reopen Google authorization',
-  'settings.account.cancelLogin': 'Cancel sign-in',
-  'settings.account.importExisting': 'Import existing credentials',
-  'settings.account.credential': 'OAuth credential',
-  'settings.account.credentialPlaceholder': 'Paste 1// refresh token or OAuth JSON…',
-  'settings.account.importHint': 'Paste an Antigravity refresh token or OAuth JSON containing a refresh_token. The account email is verified and the credential is encrypted on this device.',
-  'settings.account.save': 'Import credential',
-  'settings.account.capture': 'Save current credential',
-  'settings.account.reload': 'Refresh list',
-  'settings.account.switch': 'Switch and restart',
-  'settings.account.switchHint': 'Switching closes and reopens Antigravity App and the IDE sharing its sign-in. Save your work first.',
-  'settings.account.restarting': 'Restarting Antigravity with the selected account…',
-  'settings.account.switchStartFailed': 'The account switch could not start. Refresh the list and try again.',
-  'settings.account.clientCloseFailed': 'Antigravity could not fully exit. The switch is incomplete.',
-  'settings.account.clientRestartFailed': 'The credential was updated. Open Antigravity manually to finish switching.',
-  'settings.account.remove': 'Remove',
-  'settings.account.active': 'In use',
-  'settings.account.savedBadge': 'Backed up',
-  'settings.account.written': 'Credential written',
-  'settings.account.pending': 'The credential for {email} was written. If Antigravity stays on the previous account, reopen it.',
-  'settings.account.savedCredentials': 'Saved accounts',
-  'settings.account.empty': 'No saved credentials.',
-  'settings.account.loading': 'Loading saved credentials…',
-  'settings.account.saved': 'Credential saved.',
-  'settings.account.removed': 'Saved credential removed.',
-  'settings.account.switched': 'Account switched. Refreshing the current quota.',
-  'settings.account.switching': 'Verifying the credential and preparing to restart…',
-  'settings.account.verifying': 'Verifying the credential owner…',
-  'settings.account.loadQuota': 'Check quota',
-  'settings.account.loadingQuota': 'Checking…',
-  'settings.account.refreshFreqAria': 'Background account quota refresh interval',
-  'settings.account.refresh10m': '10 min',
-  'settings.account.refresh30m': '30 min',
-  'settings.account.refresh1h': '1 hr',
-  'settings.account.refresh3h': '3 hr',
-  'settings.account.refresh6h': '6 hr',
-  'settings.account.refresh12h': '12 hr',
-  'settings.account.refresh24h': '24 hr',
-  'settings.account.emptyCredentialQuota': 'There are no quota pools to display for this account.',
-  'settings.account.quota': 'Quota remaining by pool',
-  'settings.account.quota5h': '5 hours {percent}%',
-  'settings.account.quotaWeekly': 'Weekly {percent}%',
-  'settings.account.noQuota': 'Quota pools are unavailable for the current account.',
-  'settings.account.quotaStale': 'Quota refresh failed. Showing the last data for the current account.',
-  'settings.account.unsupported': 'Credential switching currently supports Antigravity shared sign-in on Windows.',
-  'settings.account.invalidEmail': 'Select a saved account first.',
-  'settings.account.invalidCredential': 'Enter a valid Antigravity OAuth credential for a personal account.',
-  'settings.account.credentialTooLarge': 'The credential exceeds the Windows Credential Manager limit of 2560 bytes.',
-  'settings.account.notFound': 'This credential was removed. Refresh the list.',
-  'settings.account.noCurrentCredential': 'The shared credential for the current account is unavailable.',
-  'settings.account.busy': 'Another window is updating credentials. Try again shortly.',
-  'settings.account.storeFailed': 'The credential operation failed. Try again.',
-  'settings.account.rollbackFailed': 'Writing and restoring the credential both failed. Check the active account in Antigravity before continuing.',
-  'settings.account.credentialAccessDenied': 'Windows denied access to Credential Manager. Open Antigravity in your Windows user session and try again.',
-  'settings.account.credentialChanged': 'This credential was updated in another window. Refresh the list and try again.',
-  'settings.account.credentialRejected': 'Google rejected this credential. Check that the Antigravity refresh token is still valid.',
-  'settings.account.identityMismatch': 'The credential belongs to a different account. Import the credential again.',
-  'settings.account.oauthClientUnavailable': 'The local Antigravity OAuth client configuration could not be read.',
-  'settings.account.oauthUnavailable': 'Google OAuth verification is unavailable. Check your network and try again.',
-  'settings.account.quotaUnavailable': 'Quota for this account is unavailable. Try again shortly.',
-  'settings.account.switchConfirm': 'Confirm switch',
-  'settings.account.removeConfirm': 'Confirm remove',
-  'settings.account.pwdBtnSet': 'Passphrase',
-  'settings.account.pwdBtnManage': 'Passphrase',
-  'settings.account.lockNow': 'Lock',
-  'settings.account.lockNowTip': 'Lock credential vault now',
-  'settings.account.unlockBtn': 'Unlock',
-  'settings.account.unlockPlaceholder': 'Enter passphrase to unlock…',
-  'settings.account.vaultLockedHint': 'Credential vault is locked. Enter your passphrase to switch accounts, manage credentials, or refresh quotas.',
-  'settings.account.forgotPwdToggle': 'Forgot?',
-  'settings.account.resetVaultHint': 'Encrypted backups cannot be recovered without the passphrase (your active IDE sign-in is unaffected). You can clear and reset the vault.',
-  'settings.account.resetVaultBtn': 'Reset vault',
-  'settings.account.resetVaultConfirm': 'Confirm reset',
-  'settings.account.pwdTabChange': 'Change passphrase',
-  'settings.account.pwdTabDisable': 'Remove passphrase',
-  'settings.account.pwdCurrentPlaceholder': 'Current passphrase…',
-  'settings.account.pwdNewPlaceholder': 'New passphrase (4–128 chars)…',
-  'settings.account.pwdConfirmPlaceholder': 'Confirm passphrase…',
-  'settings.account.pwdEnableSubmit': 'Enable',
-  'settings.account.pwdChangeSubmit': 'Update',
-  'settings.account.pwdDisableSubmit': 'Disable',
-  'settings.account.pwdSetHint': 'Adds passphrase encryption to all saved refresh tokens. Asked once per session when managing accounts; cannot be recovered if forgotten.',
-  'settings.account.pwdManageHint': 'Verify your current passphrase to set a new one or return to default OS encryption.',
-  'settings.account.pwdEnabledToast': 'Passphrase encryption enabled.',
-  'settings.account.pwdChangedToast': 'Passphrase updated.',
-  'settings.account.pwdDisabledToast': 'Passphrase protection disabled.',
-  'settings.account.vaultUnlockedToast': 'Credential vault unlocked.',
-  'settings.account.vaultLockedToast': 'Credential vault locked.',
-  'settings.account.vaultResetToast': 'Credential vault cleared and reset.',
-  'settings.account.vaultLocked': 'Enter your passphrase to unlock the vault first.',
-  'settings.account.wrongPassword': 'Incorrect passphrase. Try again.',
-  'settings.account.invalidPassword': 'Passphrase must be 4–128 characters and not blank.',
-  'settings.account.passwordMismatch': 'Passphrases do not match.',
-  'settings.account.passwordRateLimited': 'Too many failed attempts. Wait a moment and try again.',
-  'settings.account.vaultDecryptFailed': 'Vault decryption check failed.',
-  'settings.account.invalidActionNonce': 'Security token expired. Please try again.',
-  'settings.account.riskNotAccepted': 'Acknowledge the unofficial feature risk warning first.',
-  'settings.account.riskBody': 'Google has not authorized importing, storing, or switching Antigravity credentials or polling multi-account quotas in Antigravity App / IDE. Enabling multi-account management may get your Antigravity access, GCP services, or Google account disabled or banned; enabling this feature means you assume all associated risks. Make sure you know what you are doing!',
-  'settings.account.trendTitle': 'Quota Trend',
-  'settings.account.trendWinAria': 'Quota window selector',
-  'settings.account.win5h': '5 Hours',
-  'settings.account.winWeekly': 'Weekly',
-  'settings.account.trendEmpty': 'No quota history recorded in the selected time range.',
   'settings.subTab.aria': 'Preferences category tabs',
   'settings.saving': 'Saving…',
   'settings.saved': 'Saved',
@@ -2932,78 +2607,14 @@ const I18N_MESSAGES_EN_US = Object.freeze({
   'settings.gen.modernUiOff': 'Off',
   'settings.gen.modernUiOn': 'On',
   'settings.gen.modernUiHint': 'Removes most borders in favor of soft tonal surfaces and smoother animations',
-  'settings.gen.updateTitle': 'Updates & Pricing',
-  'settings.gen.updateMode': 'Update Policy',
-  'settings.gen.updateManual': 'Notify only, update manually',
-  'settings.gen.updateAuto': 'Auto update',
-  'settings.gen.updateOff': 'Disable updates',
   'settings.gen.pricingLabel': 'Pricing Catalog',
   'settings.gen.versionLabel': 'Current Version',
   'settings.gen.modelCount': '{count} models',
-  'settings.gen.srcRemote': 'Cloud synced',
   'settings.gen.srcLocal': 'Local file',
   'settings.gen.srcDefault': 'Built-in',
-  'settings.gen.syncAt': 'Synced {time}',
   'settings.gen.pubAt': 'Published {date}',
   'settings.gen.defaultPricing': 'Default catalog',
-  'settings.gen.syncBtn': 'Sync Pricing',
-  'settings.gen.syncingBtn': 'Syncing…',
-  'settings.gen.syncingMsg': 'Syncing pricing catalog…',
-  'settings.gen.syncedMsg': 'Pricing updated ({count} models)',
-  'settings.gen.syncFallbackMsg': 'Timed out, using local catalog',
-  'settings.gen.checkUpdateBtn': 'Check Updates',
-  'settings.gen.checkingBtn': 'Checking…',
-  'settings.gen.checkingMsg': 'Checking for updates…',
-  'settings.gen.checkFailedMsg': 'Check failed: {err}',
-  'settings.gen.upToDateMsg': 'Already up to date (v{ver})',
-  'settings.gen.downloadingMsg': 'Downloading update…',
-  'settings.gen.updatedRestartMsg': 'Update complete, restarting panel…',
-  'settings.gen.updateSkippedMsg': 'Update not applied',
-  'settings.gen.updateFailedMsg': 'Update failed',
-  'settings.gen.canUpgradeSub': 'v{ver} available ({mode})',
-  'settings.gen.upgradeToBtn': 'Upgrade to v{ver}',
-  'settings.gen.manualUpgradeBtn': 'Upgrade v{ver}',
-  'settings.gen.updateOffSub': 'Notifications off ({mode})',
-  'settings.gen.latestSub': 'Up to date ({mode})',
-
-  // Preferences -> General Tab -> Antigravity Host UI Language (decoupled Host I18n)
-  'settings.hostI18n.title': 'Antigravity UI Language',
-  'settings.hostI18n.langLabel': 'Host Language',
-  'settings.hostI18n.langOff': 'Original (Off)',
-  'settings.hostI18n.langHint': 'Downloads built language packs on demand from the repository and applies lossless runtime UI translation without patching app files or chat content',
-  'settings.hostI18n.optInstalled': 'Installed v{ver}',
-  'settings.hostI18n.optRemote': 'Download · {size}',
-  'settings.hostI18n.refreshManifestTip': 'Refresh repository language pack manifest',
-  'settings.hostI18n.refreshingManifestMsg': 'Refreshing language manifest…',
-  'settings.hostI18n.manifestSyncedMsg': 'Manifest updated ({count} packs)',
-  'settings.hostI18n.manifestFailedMsg': 'Failed to fetch language manifest',
-  'settings.hostI18n.depthLabel': 'Translation Depth',
-  'settings.hostI18n.depthLight': 'Light',
-  'settings.hostI18n.depthDeep': 'Deep',
-  'settings.hostI18n.depthLightHint': 'Light mode keeps common English engineering terms (MCP, Skill, Workspace, Subagent, Swarm, Diff, Terminal) and model names untranslated',
-  'settings.hostI18n.depthDeepHint': 'Deep mode localizes engineering terms alongside general UI copy while preserving model names and slash commands',
-  'settings.hostI18n.downloadingMsg': 'Downloading {locale} pack…',
-  'settings.hostI18n.downloadedAndAppliedMsg': 'Pack verified and applied',
-  'settings.hostI18n.appliedMsg': 'Language applied live',
-  'settings.hostI18n.disabledMsg': 'Translation disabled and UI restored',
-  'settings.hostI18n.depthSwitchedMsg': 'Translation depth switched',
-  'settings.hostI18n.packUpdatedMsg': 'Language pack updated and reapplied',
-  'settings.hostI18n.cacheRemovedMsg': 'Local pack cache removed',
-  'settings.hostI18n.actionFailed': 'Language pack operation failed',
-  'settings.hostI18n.entriesCount': '{count} entries',
-  'settings.hostI18n.appliedWindows': '{count} window(s) active',
-  'settings.hostI18n.updatePackBtn': 'Update to v{ver}',
-  'settings.hostI18n.redownloadBtn': 'Check Update',
-  'settings.hostI18n.removeCacheBtn': 'Remove Cache',
-  'settings.hostI18n.devToolsTitle': 'Missing UI String Collector',
-  'settings.hostI18n.devToolsHint': 'Scans visible Antigravity UI controls for untranslated English phrases (excluding chat content and code) to help complete packs or author new languages',
-  'settings.hostI18n.collectBtn': 'Collect Missing Strings',
-  'settings.hostI18n.collectingBtn': 'Collecting…',
-  'settings.hostI18n.collectedResult': 'Collected {count} untranslated UI strings across {targets} window(s)',
-  'settings.hostI18n.collectedEmpty': 'No untranslated English UI strings detected on active pages',
-  'settings.hostI18n.collectFailed': 'Collection failed — verify remote debugging bridge is active',
-  'settings.hostI18n.copyJsonBtn': 'Copy JSON',
-  'settings.hostI18n.exportJsonBtn': 'Export JSON',
+  'settings.gen.readOnlySub': 'Read-only Local Fork ({mode})',
 
   // Preferences -> Structure Tab
   'settings.str.thirdTabAria': 'Structure section tabs',
@@ -3014,31 +2625,6 @@ const I18N_MESSAGES_EN_US = Object.freeze({
   'settings.str.previewMountSidebarHint': 'Window capsule is disabled in Sidebar Only mode; switching back to Titlebar or Composer applies the capsule above',
   'settings.str.mountSection': 'Mount & Capsule Bar',
   'settings.str.mountBadge': '{count}/5 slots',
-  'settings.str.mountMode': 'Panel Mount Mode',
-  'settings.str.mountDual': 'Dual Mount (Titlebar + Sidebar)',
-  'settings.str.mountComposer': 'Composer Mount (Input Box + Sidebar)',
-  'settings.str.mountSidebar': 'Sidebar Only',
-  'settings.bridge.restartTitle': 'Launch Flag Auto-Configured — Restart Once to Activate',
-  'settings.bridge.ctxRestartTitle': 'Launch Flag Auto-Configured — Restart Once for Context Override',
-  'settings.bridge.restartBody': 'Automatically added --remote-debugging-port=0 to your shortcuts, startup entries, and protocol handlers (subsequent shortcut launches mount automatically). Click below to close background processes and relaunch now.',
-  'settings.bridge.readOnlyTitle': 'Public Shortcut Protected — Authorize & Relaunch to Activate',
-  'settings.bridge.ctxReadOnlyTitle': 'Public Shortcut Protected — Authorize & Relaunch for Context Override',
-  'settings.bridge.readOnlyBody': 'Personal launch entries are configured, but public shortcuts require administrator permission. Click below and approve the system prompt to patch public shortcuts once and relaunch.',
-  'settings.bridge.macTitle': 'Debug Port Inactive — One-Click Relaunch to Enable Mount',
-  'settings.bridge.ctxMacTitle': 'Debug Port Inactive — One-Click Relaunch for Context Override',
-  'settings.bridge.noPortTitle': 'Local Debug Port Missing — Window Mount Inactive',
-  'settings.bridge.unreachableTitle': 'Local Debug Port Not Ready — Window Mount Inactive',
-  'settings.bridge.ctxTitle': 'Local Debug Port Inactive — Context Override Pending',
-  'settings.bridge.guideWin': 'Antigravity 2.33.0+ no longer opens a debug port by default. Click "Relaunch & Enable Mount" to auto-configure shortcuts, close tray background processes, and relaunch.',
-  'settings.bridge.guideMac': 'Due to macOS app code signing, cold launches from Dock omit the debug port flag. Click below to relaunch with the flag in one click (stays active until you fully Quit via Cmd+Q).',
-  'settings.bridge.guideLinux': 'Antigravity 2.33.0+ no longer opens a debug port by default. Click "Relaunch & Enable Mount" to update your .desktop launcher and relaunch.',
-  'settings.bridge.relaunchBtn': 'Relaunch & Enable Mount',
-  'settings.bridge.relaunchAuthBtn': 'Authorize & Relaunch',
-  'settings.bridge.relaunchingBtn': 'Relaunching Host...',
-  'settings.bridge.relaunchFailed': 'Auto-relaunch failed — quit from tray and retry',
-  'settings.bridge.dismissAria': 'Dismiss notice for now',
-  'settings.bridge.copyFlagBtn': 'Copy {cmd}',
-  'settings.bridge.copiedBtn': 'Copied to Clipboard',
   'settings.str.popoverWidthLabel': 'Popover Width',
   'settings.str.popoverWidthAuto': 'Auto Fit',
   'settings.str.popoverWidthCustom': 'Custom',
@@ -28664,7 +28250,7 @@ const SettingsGeneralTab = defineComponent({
       const curVer = cs.currentPluginVersion || '1.5.5';
       const modeTag = cs.installMode === 'git' ? 'Git' : 'ZIP';
       patchText(versionVal, `v${curVer}`);
-      patchText(versionSub, t('settings.gen.updateOffSub', { mode: modeTag }));
+      patchText(versionSub, t('settings.gen.readOnlySub', { mode: modeTag }));
     }
 
     function refreshLabels() {
@@ -28743,14 +28329,6 @@ const STRUCTURE_THIRD_TABS = Object.freeze([
 function normalizeStructureTabKey(raw) {
   const k = String(raw || '').trim();
   return k === 'hover' || k === 'overview' || k === 'steps' ? k : 'mount';
-}
-
-function getMountModeOptions() {
-  return [
-    { value: 'dual', label: t('settings.str.mountDual') },
-    { value: 'composer', label: t('settings.str.mountComposer') },
-    { value: 'sidebar', label: t('settings.str.mountSidebar') },
-  ];
 }
 
 function getPopoverWidthModeOptions() {
@@ -28898,7 +28476,6 @@ const SettingsStructureTab = defineComponent({
   name: 'SettingsStructureTab',
   setup({ props, onCleanup }) {
     let activeThirdTab = normalizeStructureTabKey(uiStore.getState().settingsStructureTab);
-    let draftWindowMountMode = 'dual';
     let draftPopoverWidthMode = 'auto';
     let draftPopoverWidth = DEFAULT_CLIENT_POPOVER_WIDTH;
     let draftEnableCliStatusLine = true;
@@ -28941,8 +28518,8 @@ const SettingsStructureTab = defineComponent({
       return buildStructurePreviewTelemetry(
         latestSettings,
         {
-          windowMountMode: draftWindowMountMode,
-          enableWindowOverlay: draftWindowMountMode !== 'sidebar',
+          windowMountMode: 'dual',
+          enableWindowOverlay: true,
           popoverWidthMode: draftPopoverWidthMode,
           popoverWidth: draftPopoverWidth,
           enableCliStatusLine: draftEnableCliStatusLine,
@@ -29049,10 +28626,6 @@ const SettingsStructureTab = defineComponent({
       capsulePreviewWidget.el,
     ]);
 
-    const mountModeLabelEl = h('span', {
-      className: 'form-label',
-      text: t('settings.str.mountMode'),
-    });
     const popoverWidthLabelEl = h('span', {
       className: 'form-label',
       text: t('settings.str.popoverWidthLabel'),
@@ -29079,22 +28652,6 @@ const SettingsStructureTab = defineComponent({
     const capsuleSlotsLabelEl = h('span', {
       className: 'form-label',
       text: t('settings.str.capsuleSlotsLabel'),
-    });
-
-    const windowMountSelect = CustomSelect({
-      modelValue: draftWindowMountMode,
-      icon: 'dock',
-      options: getMountModeOptions(),
-      onUpdateModelValue: (val) => {
-        const nextMode = normalizeClientWindowMountMode(val);
-        draftWindowMountMode = nextMode;
-        syncMountSectionMeta();
-        props.onLayoutChange?.();
-        void persistStructurePatch(mountSection, {
-          windowMountMode: nextMode,
-          enableWindowOverlay: nextMode !== 'sidebar',
-        });
-      },
     });
 
     const popoverWidthStepper = CustomNumberInput({
@@ -29272,7 +28829,6 @@ const SettingsStructureTab = defineComponent({
       title: t('settings.str.mountSection'),
       badgeText: t('settings.str.mountBadge', { count: draftTopbarSlots.length }),
       onReset: () => {
-        draftWindowMountMode = 'dual';
         draftPopoverWidthMode = 'auto';
         draftPopoverWidth = DEFAULT_CLIENT_POPOVER_WIDTH;
         popoverWidthStepper.setProps({ modelValue: DEFAULT_CLIENT_POPOVER_WIDTH });
@@ -29303,7 +28859,6 @@ const SettingsStructureTab = defineComponent({
       children: [
         mountPreviewCanvas,
         h('div', { className: 'settings-divider' }),
-        h('div', { className: 'form-row' }, [mountModeLabelEl, windowMountSelect.el]),
         h('div', { className: 'settings-inline-row' }, [
           popoverWidthLabelEl,
           h('div', { className: 'settings-inline-controls' }, [
@@ -29373,10 +28928,6 @@ const SettingsStructureTab = defineComponent({
     }
 
     function syncMountSectionMeta() {
-      windowMountSelect.setProps({
-        modelValue: draftWindowMountMode,
-        options: getMountModeOptions(),
-      });
       popoverWidthModeToggle.setProps({
         modelValue: draftPopoverWidthMode,
         options: getPopoverWidthModeOptions(),
@@ -29440,7 +28991,6 @@ const SettingsStructureTab = defineComponent({
         t('settings.str.mountBadge', { count: draftTopbarSlots.length })
       );
       const isDefault =
-        draftWindowMountMode === 'dual' &&
         draftPopoverWidthMode === 'auto' &&
         draftPopoverWidth === DEFAULT_CLIENT_POPOVER_WIDTH &&
         draftEnableCliStatusLine === true &&
@@ -30047,10 +29597,6 @@ const SettingsStructureTab = defineComponent({
       latestSettings = settings;
       if (cliStatusLine !== undefined) latestCliStatusLine = cliStatusLine;
       if (quotas !== undefined) latestQuotas = quotas;
-      draftWindowMountMode = normalizeClientWindowMountMode(
-        settings.windowMountMode,
-        settings.enableWindowOverlay
-      );
       draftPopoverWidthMode = normalizeClientPopoverWidthMode(settings.popoverWidthMode);
       draftPopoverWidth = normalizeClientPopoverWidth(settings.popoverWidth);
       draftEnableCliStatusLine = settings.enableCliStatusLine !== false;
@@ -30085,7 +29631,6 @@ const SettingsStructureTab = defineComponent({
 
       mountSection.refs.setTitle(t('settings.str.mountSection'));
       mountSection.refs.setResetLabel(t('settings.resetBtn'));
-      patchText(mountModeLabelEl, t('settings.str.mountMode'));
       patchText(popoverWidthLabelEl, t('settings.str.popoverWidthLabel'));
       popoverWidthStepper.setProps({ ariaLabel: t('settings.str.popoverWidthLabel') });
       patchText(multiToggleLabelEl, t('settings.str.multiToggle'));
@@ -30158,7 +29703,6 @@ const SettingsStructureTab = defineComponent({
       hoverPreviewHost.destroy();
       overviewPreviewHost.destroy();
       stepTablePreview.destroy();
-      windowMountSelect.destroy();
       popoverWidthStepper.destroy();
       popoverWidthModeToggle.destroy();
       multiSessionToggle.destroy();
@@ -30188,7 +29732,6 @@ const SettingsStructureTab = defineComponent({
         hoverPreviewHost,
         overviewPreviewHost,
         stepTablePreview,
-        windowMountSelect,
         multiSessionToggle,
         contextAgentModeToggle,
         cliCapsuleToggle,
@@ -30913,12 +30456,6 @@ const TopSessionHeader = defineComponent({
       },
     });
 
-    const sshBadge = h('span', {
-      className: 'endpoint-ssh-badge',
-      hidden: true,
-      text: 'SSH',
-    });
-
     const statusIcon = createSvgIcon('pulse', { size: 12 });
     const statusText = h('span', { text: t('header.statusLive') });
     const statusTag = h('span', { className: 'status-tag' }, [statusIcon, statusText]);
@@ -30936,7 +30473,7 @@ const TopSessionHeader = defineComponent({
 
     const headerRowEl = h('div', { className: 'session-header' }, [
       h('div', { className: 'session-left' }, [convSelect.el]),
-      h('div', { className: 'session-right' }, [sshBadge, statusTag, refreshBtn]),
+      h('div', { className: 'session-right' }, [statusTag, refreshBtn]),
     ]);
 
     const headerEl = h('header', { className: 'top-session-stack' }, [headerRowEl]);
@@ -31018,14 +30555,6 @@ const TopSessionHeader = defineComponent({
       if (!uiSt.monitorVisible) return;
 
       patchAttr(refreshBtn, 'aria-label', t('header.ariaRefresh'));
-
-      const ep = telemetry?.endpoint;
-      const isRemoteEndpoint = Boolean(ep?.isRemote);
-      patchAttr(sshBadge, 'hidden', !isRemoteEndpoint);
-      if (isRemoteEndpoint) {
-        const epLabel = String(ep?.label || 'SSH').trim();
-        patchAttr(sshBadge, 'title', epLabel && epLabel !== 'SSH' ? `SSH · ${epLabel}` : 'SSH');
-      }
 
       const actConv = telemetry?.activeConversation;
       const convs = telemetry?.conversations || [];

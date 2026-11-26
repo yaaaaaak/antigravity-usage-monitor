@@ -15,7 +15,6 @@
 ## 影响范围 / Scope
 - [ ] 前端界面 / 样式（`sidecars/panel/src/`） / Frontend UI & styles
 - [ ] 后端遥测 / 协议解析（`sidecars/panel/backend/`） / Backend telemetry & parsing
-- [ ] 桌面挂载 / 跨平台兼容 / Desktop mount & cross-platform launcher
 - [ ] 文档 / 价格目录 / 其他 / Docs, pricing catalog, or other
 
 ## 提交前自检 / Checklist

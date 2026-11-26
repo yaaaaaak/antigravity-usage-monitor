@@ -43,7 +43,6 @@ import {
   normalizeClientStepColumns,
   normalizeClientStepTokenComboFormat,
   normalizeClientTopbarSlots,
-  normalizeClientWindowMountMode,
   resolveEffectiveClientCliStatusLineSlots,
   resolveOverlayCtxInspectorAgentId,
   resolveScopedConversation,
@@ -54,7 +53,6 @@ import { CollapsibleSection } from '../../components/settings/CollapsibleSection
 import { EditableSlotList } from '../../components/settings/EditableSlotList.js';
 import { buildStructurePreviewTelemetry } from '../../components/settings/structurePreviewMock.js';
 import { CustomNumberInput } from '../../components/ui/CustomNumberInput.js';
-import { CustomSelect } from '../../components/ui/CustomSelect.js';
 import { SegmentedControl } from '../../components/ui/SegmentedControl.js';
 import { ToggleSwitch } from '../../components/ui/ToggleSwitch.js';
 import {
@@ -73,14 +71,6 @@ const STRUCTURE_THIRD_TABS = Object.freeze([
 function normalizeStructureTabKey(raw) {
   const k = String(raw || '').trim();
   return k === 'hover' || k === 'overview' || k === 'steps' ? k : 'mount';
-}
-
-function getMountModeOptions() {
-  return [
-    { value: 'dual', label: t('settings.str.mountDual') },
-    { value: 'composer', label: t('settings.str.mountComposer') },
-    { value: 'sidebar', label: t('settings.str.mountSidebar') },
-  ];
 }
 
 function getPopoverWidthModeOptions() {
@@ -228,7 +218,6 @@ export const SettingsStructureTab = defineComponent({
   name: 'SettingsStructureTab',
   setup({ props, onCleanup }) {
     let activeThirdTab = normalizeStructureTabKey(uiStore.getState().settingsStructureTab);
-    let draftWindowMountMode = 'dual';
     let draftPopoverWidthMode = 'auto';
     let draftPopoverWidth = DEFAULT_CLIENT_POPOVER_WIDTH;
     let draftEnableCliStatusLine = true;
@@ -271,8 +260,8 @@ export const SettingsStructureTab = defineComponent({
       return buildStructurePreviewTelemetry(
         latestSettings,
         {
-          windowMountMode: draftWindowMountMode,
-          enableWindowOverlay: draftWindowMountMode !== 'sidebar',
+          windowMountMode: 'dual',
+          enableWindowOverlay: true,
           popoverWidthMode: draftPopoverWidthMode,
           popoverWidth: draftPopoverWidth,
           enableCliStatusLine: draftEnableCliStatusLine,
@@ -379,10 +368,6 @@ export const SettingsStructureTab = defineComponent({
       capsulePreviewWidget.el,
     ]);
 
-    const mountModeLabelEl = h('span', {
-      className: 'form-label',
-      text: t('settings.str.mountMode'),
-    });
     const popoverWidthLabelEl = h('span', {
       className: 'form-label',
       text: t('settings.str.popoverWidthLabel'),
@@ -409,22 +394,6 @@ export const SettingsStructureTab = defineComponent({
     const capsuleSlotsLabelEl = h('span', {
       className: 'form-label',
       text: t('settings.str.capsuleSlotsLabel'),
-    });
-
-    const windowMountSelect = CustomSelect({
-      modelValue: draftWindowMountMode,
-      icon: 'dock',
-      options: getMountModeOptions(),
-      onUpdateModelValue: (val) => {
-        const nextMode = normalizeClientWindowMountMode(val);
-        draftWindowMountMode = nextMode;
-        syncMountSectionMeta();
-        props.onLayoutChange?.();
-        void persistStructurePatch(mountSection, {
-          windowMountMode: nextMode,
-          enableWindowOverlay: nextMode !== 'sidebar',
-        });
-      },
     });
 
     const popoverWidthStepper = CustomNumberInput({
@@ -602,7 +571,6 @@ export const SettingsStructureTab = defineComponent({
       title: t('settings.str.mountSection'),
       badgeText: t('settings.str.mountBadge', { count: draftTopbarSlots.length }),
       onReset: () => {
-        draftWindowMountMode = 'dual';
         draftPopoverWidthMode = 'auto';
         draftPopoverWidth = DEFAULT_CLIENT_POPOVER_WIDTH;
         popoverWidthStepper.setProps({ modelValue: DEFAULT_CLIENT_POPOVER_WIDTH });
@@ -633,7 +601,6 @@ export const SettingsStructureTab = defineComponent({
       children: [
         mountPreviewCanvas,
         h('div', { className: 'settings-divider' }),
-        h('div', { className: 'form-row' }, [mountModeLabelEl, windowMountSelect.el]),
         h('div', { className: 'settings-inline-row' }, [
           popoverWidthLabelEl,
           h('div', { className: 'settings-inline-controls' }, [
@@ -703,10 +670,6 @@ export const SettingsStructureTab = defineComponent({
     }
 
     function syncMountSectionMeta() {
-      windowMountSelect.setProps({
-        modelValue: draftWindowMountMode,
-        options: getMountModeOptions(),
-      });
       popoverWidthModeToggle.setProps({
         modelValue: draftPopoverWidthMode,
         options: getPopoverWidthModeOptions(),
@@ -770,7 +733,6 @@ export const SettingsStructureTab = defineComponent({
         t('settings.str.mountBadge', { count: draftTopbarSlots.length })
       );
       const isDefault =
-        draftWindowMountMode === 'dual' &&
         draftPopoverWidthMode === 'auto' &&
         draftPopoverWidth === DEFAULT_CLIENT_POPOVER_WIDTH &&
         draftEnableCliStatusLine === true &&
@@ -1377,10 +1339,6 @@ export const SettingsStructureTab = defineComponent({
       latestSettings = settings;
       if (cliStatusLine !== undefined) latestCliStatusLine = cliStatusLine;
       if (quotas !== undefined) latestQuotas = quotas;
-      draftWindowMountMode = normalizeClientWindowMountMode(
-        settings.windowMountMode,
-        settings.enableWindowOverlay
-      );
       draftPopoverWidthMode = normalizeClientPopoverWidthMode(settings.popoverWidthMode);
       draftPopoverWidth = normalizeClientPopoverWidth(settings.popoverWidth);
       draftEnableCliStatusLine = settings.enableCliStatusLine !== false;
@@ -1415,7 +1373,6 @@ export const SettingsStructureTab = defineComponent({
 
       mountSection.refs.setTitle(t('settings.str.mountSection'));
       mountSection.refs.setResetLabel(t('settings.resetBtn'));
-      patchText(mountModeLabelEl, t('settings.str.mountMode'));
       patchText(popoverWidthLabelEl, t('settings.str.popoverWidthLabel'));
       popoverWidthStepper.setProps({ ariaLabel: t('settings.str.popoverWidthLabel') });
       patchText(multiToggleLabelEl, t('settings.str.multiToggle'));
@@ -1488,7 +1445,6 @@ export const SettingsStructureTab = defineComponent({
       hoverPreviewHost.destroy();
       overviewPreviewHost.destroy();
       stepTablePreview.destroy();
-      windowMountSelect.destroy();
       popoverWidthStepper.destroy();
       popoverWidthModeToggle.destroy();
       multiSessionToggle.destroy();
@@ -1518,7 +1474,6 @@ export const SettingsStructureTab = defineComponent({
         hoverPreviewHost,
         overviewPreviewHost,
         stepTablePreview,
-        windowMountSelect,
         multiSessionToggle,
         contextAgentModeToggle,
         cliCapsuleToggle,

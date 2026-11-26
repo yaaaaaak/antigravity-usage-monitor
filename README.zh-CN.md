@@ -23,7 +23,7 @@ Google Antigravity 的本地只读用量、速率、上下文与配额监控插�
 - **配额池监控**：通过本机 Language Server 回环 RPC 只读查询 `Gemini`、`Gemini 4 Argon`、`Gemini 4 Carbon` 及 `Claude & GPT` 配额池的 5 小时/每周余量、重置倒计时与预占估算。
 - **调用明细与历史用量**：提供「按步查看 / 按模型汇总」排序表格、LOESS 拟合曲线、异常/压缩行高亮、趋势折线与 `>90` 天日历热力图，以及模型 / 项目 / 会话排行。
 - **报表导出与外观偏好**：支持导出多工作表 `.xlsx` 与 Markdown 汇总、简体中文 / English 切换、Modern UI、字号/主题色调整及 JSON 配置备份导入。
-- **100% 离线只读**：离线读取本地 SQLite + WAL、`annotations/*.pbtxt`、`transcript.jsonl` 与随包 [`pricing-catalog.json`](pricing-catalog.json)，不外连第三方接口，不修改宿主二进制或系统配置。
+- **100% 离线只读**：离线读取本地 SQLite + WAL、`annotations/*.pbtxt`、`transcript.jsonl` 与随包 [`pricing-catalog.json`](pricing-catalog.json)，不外连第三方接口，不修改宿主二进制或自动写入外部配置（仅在手动执行 `cli-statusline.mjs --install` 时写入 CLI `statusLine` 配置）。
 
 ---
 

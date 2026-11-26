@@ -1,5 +1,7 @@
 # Changelog
 
+> **Fork Note**: The entries below document upstream [`yuhuan-dev/antigravity-usage-monitor`](https://github.com/yuhuan-dev/antigravity-usage-monitor) history up to `v1.5.5`. This personal read-only fork (`2026-11-26`) removed multi-account switching, CloudCode reverse proxy, CDP window injection / launcher patching, host UI localization, session migration, and remote GitHub updates.
+
 All notable changes to **Antigravity Usage & Speed Monitor** are documented in this file.
 
 ## [1.5.5] - 2026-11

@@ -1,9 +1,9 @@
 /**
- * @fileoverview Sidecar Webview 与主窗口双栖桥接共享的 API 路由分发与运行时引导层。
+ * @fileoverview Sidecar Webview 与独立 Web 服务共享的只读遥测 API 路由分发与运行时引导层。
  *
- * 与 `sidecar_sdk` 完全解耦，使同一套遥测聚合、偏好持久化、云端目录同步与自更新逻辑可同时服务于：
+ * 与 `sidecar_sdk` 解耦，使同一套遥测聚合、偏好持久化、文件导出与本地目录读取逻辑可同时服务于：
  * 1. Antigravity 2.0 客户端右侧辅助栏 (`main.mjs` -> `SidecarApp`)；
- * 2. Antigravity IDE / 2.0 后台守护桥接进程 (`mcp-entry.mjs` -> `bridge-daemon.mjs`)。
+ * 2. 独立 Web 监控服务 (`standalone.mjs` -> `standalone-server.mjs`)。
  */
 
 import { randomUUID } from 'node:crypto';
