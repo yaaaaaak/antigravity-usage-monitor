@@ -27,6 +27,7 @@ import {
   normalizeStepTokenComboFormat,
   parseStepTokenComboSegments,
 } from '../../shared/settings-normalization.mjs';
+import { resolveStepDecodeSpeed } from '../../shared/telemetry-display-rules.mjs';
 
 export const STEP_COLUMN_KEYS = STEP_TABLE_COLUMN_KEYS;
 export const DEFAULT_STEP_COLUMN_KEYS = DEFAULT_STEP_TABLE_COLUMNS;
@@ -195,7 +196,7 @@ export const STEP_COLUMN_REGISTRY = Object.freeze({
     thLabel: () => t('stepCol.tps.th'),
     optLabel: () => t('stepCol.tps.opt'),
     sigPart: (st, ctx) =>
-      `${st.tokPerSec}:${st.selectedSpeedReason || ''}:${ctx?.showStepSpeedColor === true ? 1 : 0}`,
+      `${st.tokPerSec}:${st.selectedSpeedReason || ''}:${st.nativeStreamSec ?? st.streamDurationSec ?? ''}:${st.ttftSec ?? ''}:${st.totalDurationSec ?? st.durationSec ?? ''}:${st.outputTokens ?? ''}:${st.hasToolCalls ? 1 : 0}:${ctx?.showStepSpeedColor === true ? 1 : 0}`,
     sortValue: (st) => finiteSortNum(st?.tokPerSec, { allowZero: false }),
     createCell: () => {
       const speedMain = h('strong', {
@@ -222,7 +223,13 @@ export const STEP_COLUMN_REGISTRY = Object.freeze({
             : 'tone-muted';
       patchAttr(refs.speedMain, 'class', toneCls ? `cell-value ${toneCls}` : 'cell-value');
       const reason = speedReasonText(st.selectedSpeedReason);
-      if (reason && !refs.speedReason) {
+      const decode = !reason && hasValidSpeed ? resolveStepDecodeSpeed(st) : null;
+      const subText =
+        reason ||
+        (decode?.value != null
+          ? t('steps.decodeSpeedSub', { val: formatSpeedMetric(decode.value, ' tok/s') })
+          : '');
+      if (subText && !refs.speedReason) {
         refs.speedReason = h('div', {
           className: 'text-muted',
           style: 'font-size: var(--fs-xs);',
@@ -230,8 +237,8 @@ export const STEP_COLUMN_REGISTRY = Object.freeze({
         refs.wrapEl.appendChild(refs.speedReason);
       }
       if (refs.speedReason) {
-        patchText(refs.speedReason, reason);
-        patchAttr(refs.speedReason, 'hidden', !reason);
+        patchText(refs.speedReason, subText);
+        patchAttr(refs.speedReason, 'hidden', !subText);
       }
     },
   },

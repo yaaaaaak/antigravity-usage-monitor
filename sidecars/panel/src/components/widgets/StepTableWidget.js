@@ -37,6 +37,8 @@ import {
   getAgentBadgeClass,
   normalizeClientStepTokenComboFormat,
 } from '../../store/telemetryStore.js';
+import { formatSpeedMetric } from '../../core/formatters.js';
+import { resolveStepDecodeSpeed } from '../../../shared/telemetry-display-rules.mjs';
 import { parseStepTokenComboSegments } from '../../../shared/settings-normalization.mjs';
 
 export function formatTurnPromptText(rawPrompt, { hasMedia = false, mediaOnly = false } = {}) {
@@ -167,6 +169,8 @@ function buildColumnSizerSpec(tableSteps, colKeys, wantedSet, cellCtx) {
   const modelCandidates = needModel ? new Map() : null;
   let maxTpsVal = -1;
   let maxTpsObj = null;
+  let maxDecodeTpsVal = -1;
+  let maxDecodeTpsObj = null;
   const reasonCandidates = needTps ? new Set() : null;
   let maxTtftVal = -1;
   let bestTtftObj = firstStep;
@@ -249,6 +253,12 @@ function buildColumnSizerSpec(tableSteps, colKeys, wantedSet, cellCtx) {
       }
       if (st.selectedSpeedReason) {
         reasonCandidates.add(st.selectedSpeedReason);
+      } else if (Number.isFinite(tpsVal) && tpsVal > 0) {
+        const decode = resolveStepDecodeSpeed(st);
+        if (decode.value !== null && (!maxDecodeTpsObj || decode.value > maxDecodeTpsVal)) {
+          maxDecodeTpsVal = decode.value;
+          maxDecodeTpsObj = st;
+        }
       }
     }
 
@@ -392,11 +402,33 @@ function buildColumnSizerSpec(tableSteps, colKeys, wantedSet, cellCtx) {
         }
       }
     }
-    colSteps.tps = {
-      ...(maxTpsObj || firstStep),
-      tokPerSec: maxTpsObj ? maxTpsObj.tokPerSec : firstStep.tokPerSec,
-      selectedSpeedReason: longestReasonKey,
-    };
+    const decodeWidth =
+      maxDecodeTpsObj && maxDecodeTpsVal > 0
+        ? estProportionalTextWidth(
+            t('steps.decodeSpeedSub', { val: formatSpeedMetric(maxDecodeTpsVal, ' tok/s') })
+          )
+        : 0;
+    const useDecodeSubSizer = decodeWidth > longestReasonWidth && maxDecodeTpsObj;
+    const baseTpsObj = maxTpsObj || firstStep;
+    colSteps.tps = useDecodeSubSizer
+      ? {
+          ...baseTpsObj,
+          tokPerSec: maxTpsObj ? maxTpsObj.tokPerSec : firstStep.tokPerSec,
+          selectedSpeedReason: null,
+          outputTokens: maxDecodeTpsObj.outputTokens,
+          nativeStreamSec: maxDecodeTpsObj.nativeStreamSec,
+          streamDurationSec: maxDecodeTpsObj.streamDurationSec,
+          nativeTtftSec: maxDecodeTpsObj.nativeTtftSec,
+          ttftSec: maxDecodeTpsObj.ttftSec,
+          totalDurationSec: maxDecodeTpsObj.totalDurationSec,
+          durationSec: maxDecodeTpsObj.durationSec,
+          hasToolCalls: maxDecodeTpsObj.hasToolCalls,
+        }
+      : {
+          ...baseTpsObj,
+          tokPerSec: maxTpsObj ? maxTpsObj.tokPerSec : firstStep.tokPerSec,
+          selectedSpeedReason: longestReasonKey,
+        };
   }
   if (needTtft) colSteps.ttft = bestTtftObj;
   if (needDuration) colSteps.duration = bestDurObj;
@@ -1525,7 +1557,8 @@ export const StepTableWidget = defineComponent({
 
           const hasTimingTip = hasStepTimingData(st);
           const timingDiagGetter = hasTimingTip ? () => buildStepTimingDiagnostic(st) : null;
-          const isFirstTimingCol = firstColKey === 'ttft' || firstColKey === 'duration';
+          const isFirstTimingCol =
+            firstColKey === 'tps' || firstColKey === 'ttft' || firstColKey === 'duration';
 
           const hoverTd = showRowRail && prompt ? firstTd : null;
           if (refs.hoverTd !== hoverTd) clearCellHover(refs.hoverTd);
@@ -1548,7 +1581,7 @@ export const StepTableWidget = defineComponent({
           if (!refs.timingHoverTds) refs.timingHoverTds = new Set();
           const nextTimingTds = new Set();
           if (timingDiagGetter) {
-            for (const timingColKey of ['ttft', 'duration']) {
+            for (const timingColKey of ['tps', 'ttft', 'duration']) {
               const timingTd = refs.cellMap.get(timingColKey)?.td || null;
               if (!timingTd || timingTd === hoverTd) continue;
               nextTimingTds.add(timingTd);
@@ -1816,8 +1849,15 @@ export const StepTableWidget = defineComponent({
         if (hasTpsCol) {
           hasReasonFlags = new Uint8Array(tableSteps.length);
           for (let i = 0; i < tableSteps.length; i++) {
-            const rawReason = tableSteps[i]?.selectedSpeedReason;
-            if (rawReason && speedReasonText(rawReason)) {
+            const st = tableSteps[i];
+            const rawReason = st?.selectedSpeedReason;
+            const hasReason = Boolean(rawReason && speedReasonText(rawReason));
+            const hasDecode =
+              !hasReason &&
+              Number.isFinite(Number(st?.tokPerSec)) &&
+              Number(st?.tokPerSec) > 0 &&
+              resolveStepDecodeSpeed(st).value !== null;
+            if (hasReason || hasDecode) {
               hasReasonFlags[i] = 1;
               hasAnyReason = true;
             }

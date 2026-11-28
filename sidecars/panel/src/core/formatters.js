@@ -14,6 +14,7 @@ import {
   classifyStepCostTier,
   classifyTtftTier,
   formatCompactTokens,
+  resolveStepDecodeSpeed,
 } from '../../shared/telemetry-display-rules.mjs';
 
 const EN_MONTH_SHORT = Object.freeze([
@@ -453,6 +454,21 @@ export function buildStepTimingDiagnostic(st) {
     ttft >= 2
   ) {
     hints.push(t('steps.timingToolBufferedHint'));
+  }
+  const decode = resolveStepDecodeSpeed(st);
+  if (decode.value !== null) {
+    const decodeText = formatSpeedMetric(decode.value, ' tok/s');
+    const e2eVal = st.tokPerSec ?? st.totalTokPerSec;
+    if (e2eVal != null && Number.isFinite(Number(e2eVal))) {
+      hints.push(
+        t('steps.timingDecodeSpeedHint', {
+          decode: decodeText,
+          e2e: formatSpeedMetric(Number(e2eVal), ' tok/s'),
+        })
+      );
+    } else {
+      hints.push(t('steps.timingDecodeSpeedOnlyHint', { decode: decodeText }));
+    }
   }
   const anomalyCount = Math.max(0, Number(st.anomaly?.count || 0));
   if (anomalyCount > 0) {

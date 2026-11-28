@@ -612,7 +612,7 @@ return { SUPPORTED_LANGUAGES, THEME_ACCENT_KEYS, FONT_SCALE_KEYS, TOPBAR_SLOT_KE
 })();
 
 // --- shared/telemetry-display-rules.mjs ---
-const { THIRD_PARTY_POOL_RE, isThirdPartyPoolText, classifySpeedTier, classifyCacheTier, classifyStepCostTier, classifyTtftTier, formatCompactTokens, formatCompactCapsuleCost, formatCompactCapsuleTtft, hasArgonWeeklyQuotaPool, resolveCapsuleQuotaSlotPct, scaleBucketsExact } = (() => {
+const { THIRD_PARTY_POOL_RE, isThirdPartyPoolText, classifySpeedTier, classifyCacheTier, classifyStepCostTier, classifyTtftTier, formatCompactTokens, formatCompactCapsuleCost, formatCompactCapsuleTtft, hasArgonWeeklyQuotaPool, resolveCapsuleQuotaSlotPct, MIN_DECODE_DURATION_SECONDS, MIN_BUFFERED_TOOL_DECODE_SECONDS, resolveStepDecodeSpeed, summarizeStepDecodeSpeed, scaleBucketsExact } = (() => {
 /**
  * @fileoverview 跨 Backend / Frontend / CLI 共用的纯展示阈值、紧凑格式化、第三方配额分池与精确整数缩放规则。
  */
@@ -849,6 +849,113 @@ function resolveCapsuleQuotaSlotPct(quotas, slotKey) {
   return Math.max(0, Math.min(100, Math.round(rawPct)));
 }
 
+const MIN_DECODE_DURATION_SECONDS = 0.3;
+const MIN_BUFFERED_TOOL_DECODE_SECONDS = 0.5;
+
+function readNonNegativeSec(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const num = Number(val);
+  return Number.isFinite(num) && num >= 0 ? num : null;
+}
+
+/**
+ * 计算单步“纯输出阶段（Decode）”生成速率（扣除首字等待 TTFT / 采用原生流式耗时）。
+ * 仅在已完成且非压缩/非生图步上生效，并拦截工具调用缓冲导致的极短流式突发假峰值。
+ *
+ * @param {object|null|undefined} st
+ * @returns {{ value: number|null, seconds: number|null, source: 'stream'|'after_ttft'|null, reason: 'buffered_tool'|'short_stream'|'unavailable'|null }}
+ */
+function resolveStepDecodeSpeed(st) {
+  const missing = (reason = 'unavailable', seconds = null, source = null) => ({
+    value: null,
+    seconds,
+    source,
+    reason,
+  });
+
+  if (!st || typeof st !== 'object' || st.isCompactionStep || st.isImageGenStep) {
+    return missing();
+  }
+  const e2eSpeed = st.tokPerSec ?? st.totalTokPerSec;
+  if (e2eSpeed == null || !Number.isFinite(Number(e2eSpeed))) {
+    return missing();
+  }
+  const outputTokens = Number(st.outputTokens);
+  if (!Number.isFinite(outputTokens) || outputTokens <= 0) {
+    return missing();
+  }
+
+  const total = readNonNegativeSec(st.totalDurationSec ?? st.durationSec);
+  const ttft = readNonNegativeSec(st.nativeTtftSec ?? st.ttftSec);
+  const nativeStream = readNonNegativeSec(st.nativeStreamSec ?? st.streamDurationSec);
+
+  let decodeSec = null;
+  let source = null;
+  if (nativeStream !== null && nativeStream > 0) {
+    if (total !== null && total > 0 && nativeStream > total + 0.01) {
+      return missing('unavailable');
+    }
+    decodeSec = nativeStream;
+    source = 'stream';
+  } else if (total !== null && ttft !== null && total > ttft && ttft <= total + 0.01) {
+    decodeSec = +(total - ttft).toFixed(6);
+    source = 'after_ttft';
+  } else {
+    return missing('unavailable');
+  }
+
+  if (
+    st.hasToolCalls &&
+    decodeSec < MIN_BUFFERED_TOOL_DECODE_SECONDS &&
+    ttft !== null &&
+    ttft >= 2
+  ) {
+    return missing('buffered_tool', decodeSec, source);
+  }
+  if (decodeSec < MIN_DECODE_DURATION_SECONDS) {
+    return missing('short_stream', decodeSec, source);
+  }
+
+  return {
+    value: outputTokens / decodeSec,
+    seconds: decodeSec,
+    source,
+    reason: null,
+  };
+}
+
+/**
+ * 汇总一组步骤的加权平均纯输出速率（总有效输出 Tokens / 总有效输出阶段耗时）。
+ *
+ * @param {Array<object>} steps
+ * @param {{ minOutputTokens?: number }} [opts]
+ * @returns {{ tokens: number, seconds: number, sampleCount: number, avgTokPerSec: number|null }}
+ */
+function summarizeStepDecodeSpeed(steps, { minOutputTokens = 50 } = {}) {
+  let tokens = 0;
+  let seconds = 0;
+  let sampleCount = 0;
+  if (Array.isArray(steps)) {
+    for (let i = 0; i < steps.length; i += 1) {
+      const st = steps[i];
+      if (!st || st.isCompactionStep || st.isImageGenStep) continue;
+      const outTok = Number(st.outputTokens || 0);
+      if (!Number.isFinite(outTok) || outTok < minOutputTokens) continue;
+      const decode = resolveStepDecodeSpeed(st);
+      if (decode.value === null || !(decode.seconds > 0)) continue;
+      tokens += outTok;
+      seconds += decode.seconds;
+      sampleCount += 1;
+    }
+  }
+  return {
+    tokens,
+    seconds,
+    sampleCount,
+    avgTokPerSec: seconds > 0 ? tokens / seconds : null,
+  };
+}
+
 /**
  * 使用最大余数法（Hamilton 方法）将各非零分桶等比缩放至目标整数总和，
  * 保证 0 值通道绝不被凭空分配余数，且缩放后各分桶之和精确等于 `targetTotal`。
@@ -898,7 +1005,7 @@ function scaleBucketsExact(buckets, keys, targetTotal) {
   }
   return out;
 }
-return { THIRD_PARTY_POOL_RE, isThirdPartyPoolText, classifySpeedTier, classifyCacheTier, classifyStepCostTier, classifyTtftTier, formatCompactTokens, formatCompactCapsuleCost, formatCompactCapsuleTtft, hasArgonWeeklyQuotaPool, resolveCapsuleQuotaSlotPct, scaleBucketsExact };
+return { THIRD_PARTY_POOL_RE, isThirdPartyPoolText, classifySpeedTier, classifyCacheTier, classifyStepCostTier, classifyTtftTier, formatCompactTokens, formatCompactCapsuleCost, formatCompactCapsuleTtft, hasArgonWeeklyQuotaPool, resolveCapsuleQuotaSlotPct, MIN_DECODE_DURATION_SECONDS, MIN_BUFFERED_TOOL_DECODE_SECONDS, resolveStepDecodeSpeed, summarizeStepDecodeSpeed, scaleBucketsExact };
 })();
 
 // --- shared/window-bridge-protocol.mjs ---
@@ -1409,6 +1516,14 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
   'ovMetric.subAvgTtft': '均值 {val}',
   'ovMetric.subAvgCache': '均值 {val}',
   'ovMetric.subValidSamples': '有效 {samples}',
+  'ovMetric.tipSpeedTitle': '输出速度口径',
+  'ovMetric.tipAvgSpeedTitle': '平均速度口径',
+  'ovMetric.tipE2eRow': '全流程 (左侧)',
+  'ovMetric.tipDecodeRow': '纯输出 (右侧)',
+  'ovMetric.tipE2eAvgRow': '全流程均速 (左侧)',
+  'ovMetric.tipDecodeAvgRow': '纯输出均速 (右侧)',
+  'ovMetric.tipSpeedHint': '全流程含排队、首字与思考耗时；纯输出仅计流式吐字阶段',
+  'ovMetric.tipAvgSpeedHint': '按输出 ≥50 tokens 有效样本的时间加权均值计算',
   'ovMetric.subTotalCost': '累计 {cost}',
   'ovMetric.subStepCost': '本次 {cost}',
   'ovMetric.subInOutTokens': '入 {inTok} · 出 {outTok}',
@@ -1678,6 +1793,9 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
   'steps.timingTotalLabel': '端到端总耗时',
   'steps.timingOverlapHint': '原生思考计时可能重叠首字或流式阶段，不可直接相加',
   'steps.timingToolBufferedHint': '含工具调用，缓冲返回时流式耗时较短',
+  'steps.timingDecodeSpeedHint': '纯输出 {decode}（扣首字，端到端 {e2e}）',
+  'steps.timingDecodeSpeedOnlyHint': '纯输出 {decode}',
+  'steps.decodeSpeedSub': '纯输出 {val}',
   'steps.timingAnomalyHint': '含 {count} 次异常',
   'steps.timingAnomalyDelayHint': '含 {count} 次异常 · 退避 {sec}s',
   'steps.anomalyTerminalTag': '中止',
@@ -2233,6 +2351,14 @@ const I18N_MESSAGES_EN_US = Object.freeze({
   'ovMetric.subAvgTtft': 'Avg {val}',
   'ovMetric.subAvgCache': 'Avg {val}',
   'ovMetric.subValidSamples': 'Valid {samples}',
+  'ovMetric.tipSpeedTitle': 'Speed Breakdown',
+  'ovMetric.tipAvgSpeedTitle': 'Avg Speed Breakdown',
+  'ovMetric.tipE2eRow': 'End-to-End (Left)',
+  'ovMetric.tipDecodeRow': 'Output Phase (Right)',
+  'ovMetric.tipE2eAvgRow': 'E2E Mean (Left)',
+  'ovMetric.tipDecodeAvgRow': 'Output Mean (Right)',
+  'ovMetric.tipSpeedHint': 'E2E includes queue, TTFT & thinking; output phase counts streaming decode only',
+  'ovMetric.tipAvgSpeedHint': 'Time-weighted mean over valid samples (≥50 output tokens)',
   'ovMetric.subTotalCost': 'Total {cost}',
   'ovMetric.subStepCost': 'Step {cost}',
   'ovMetric.subInOutTokens': 'In {inTok} · Out {outTok}',
@@ -2502,6 +2628,9 @@ const I18N_MESSAGES_EN_US = Object.freeze({
   'steps.timingTotalLabel': 'Total Duration',
   'steps.timingOverlapHint': 'Native thinking timing may overlap TTFT/streaming; not additive',
   'steps.timingToolBufferedHint': 'Tool call step (buffered return yields short stream)',
+  'steps.timingDecodeSpeedHint': 'Output phase {decode} (E2E {e2e})',
+  'steps.timingDecodeSpeedOnlyHint': 'Output phase {decode}',
+  'steps.decodeSpeedSub': 'Out {val}',
   'steps.timingAnomalyHint': '{count} retries/errors',
   'steps.timingAnomalyDelayHint': '{count} retries/errors · backoff {sec}s',
   'steps.anomalyTerminalTag': 'Stopped',
@@ -4354,6 +4483,21 @@ function buildStepTimingDiagnostic(st) {
   ) {
     hints.push(t('steps.timingToolBufferedHint'));
   }
+  const decode = resolveStepDecodeSpeed(st);
+  if (decode.value !== null) {
+    const decodeText = formatSpeedMetric(decode.value, ' tok/s');
+    const e2eVal = st.tokPerSec ?? st.totalTokPerSec;
+    if (e2eVal != null && Number.isFinite(Number(e2eVal))) {
+      hints.push(
+        t('steps.timingDecodeSpeedHint', {
+          decode: decodeText,
+          e2e: formatSpeedMetric(Number(e2eVal), ' tok/s'),
+        })
+      );
+    } else {
+      hints.push(t('steps.timingDecodeSpeedOnlyHint', { decode: decodeText }));
+    }
+  }
   const anomalyCount = Math.max(0, Number(st.anomaly?.count || 0));
   if (anomalyCount > 0) {
     const delaySec = Number(st.anomaly?.totalDelaySec || 0);
@@ -5638,13 +5782,16 @@ function buildStepDiagnosticMarkdown(
       ? ` (${ctxTok >= prevContextTokens ? '+' : '-'}${formatTokensPrecise(Math.abs(ctxTok - prevContextTokens))})`
       : '';
   const wf = computeStepTimingWaterfall(st);
+  const decode = resolveStepDecodeSpeed(st);
+  const decodePart =
+    decode.value !== null ? ` | Output-phase ${formatSpeedMetric(decode.value, ' tok/s')}` : '';
   const lines = [
     `### Step #${st.stepIndex ?? '—'} · ${modelInfo.text}${st.isCompactionStep ? ' [Compaction]' : ''}`,
     `- **Time**: ${timeStr}`,
     ...(modelInfo.title && modelInfo.title !== modelInfo.text
       ? [`- **Model ID**: \`${modelInfo.title}\``]
       : []),
-    `- **Speed / Timing**: ${formatSpeedMetric(st.tokPerSec, ' tok/s')} | TTFT ${formatMetric(st.ttftSec, 's')} | Total ${wf ? formatTimingDetailSec(wf.totalSec) : '—'}${st.selectedSpeedReason ? ` (${speedReasonText(st.selectedSpeedReason) || st.selectedSpeedReason})` : ''}`,
+    `- **Speed / Timing**: ${formatSpeedMetric(st.tokPerSec, ' tok/s')}${decodePart} | TTFT ${formatMetric(st.ttftSec, 's')} | Total ${wf ? formatTimingDetailSec(wf.totalSec) : '—'}${st.selectedSpeedReason ? ` (${speedReasonText(st.selectedSpeedReason) || st.selectedSpeedReason})` : ''}`,
     `- **Tokens**: Input ${formatTokensPrecise(st.inputTokens || 0)} | Cache ${formatTokensPrecise(st.cacheReadTokens || 0)} (${cachePct}) | Output ${formatTokensPrecise(st.outputTokens || 0)} (Think ${formatTokensPrecise(st.thinkingTokens || 0)} / Reply ${formatTokensPrecise(st.responseTokens || 0)})`,
     `- **Context / Cost**: ${formatTokensPrecise(ctxTok)}${ctxDelta} | ${formatUsd(st.costUsd, { precise: true })}`,
   ];
@@ -20007,14 +20154,69 @@ function resolveOverviewMetricCell(metricKey, cellCtx = {}) {
       hasSubagents && badgeStr ? `[${badgeStr}] ${activeModelDisplay}` : activeModelDisplay;
     const hasSpeed = Number.isFinite(active.latestTokPerSec) && Number(active.latestTokPerSec) > 0;
     const speedTone = hasAnySteps && hasSpeed ? getSpeedToneClass(active.latestTokPerSec) : '';
+    const recentSteps = Array.isArray(active.recentSteps) ? active.recentSteps : [];
+    const latestStep =
+      hasSpeed && recentSteps.length > 0
+        ? recentSteps.find(
+            (st) =>
+              st &&
+              !st.isCompactionStep &&
+              !st.isImageGenStep &&
+              st.tokPerSec != null &&
+              Math.abs(Number(st.tokPerSec) - Number(active.latestTokPerSec)) <= 0.15
+          ) || recentSteps[0]
+        : null;
+    const decode = latestStep ? resolveStepDecodeSpeed(latestStep) : null;
+    const hasDecode = hasSpeed && decode?.value != null;
+    let tip = null;
+    if (hasDecode) {
+      const tipRows = [
+        {
+          text: t('ovMetric.tipE2eRow'),
+          value: formatSpeedMetric(active.latestTokPerSec, ' tok/s'),
+          toneClass: speedTone,
+        },
+        {
+          text: t('ovMetric.tipDecodeRow'),
+          value: formatSpeedMetric(decode.value, ' tok/s'),
+        },
+      ];
+      const stepTtft = Number(latestStep?.nativeTtftSec ?? latestStep?.ttftSec);
+      if (Number.isFinite(stepTtft) && stepTtft >= 0) {
+        tipRows.push({
+          text: t('steps.timingTtftLabel'),
+          value: formatTimingDetailSec(stepTtft),
+        });
+      }
+      if (Number.isFinite(decode.seconds) && decode.seconds > 0) {
+        tipRows.push({
+          text:
+            decode.source === 'stream'
+              ? t('steps.timingStreamLabel')
+              : t('steps.timingAfterTtftLabel'),
+          value: formatTimingDetailSec(decode.seconds),
+        });
+      }
+      tip = {
+        severity: 'timing',
+        title: t('ovMetric.tipSpeedTitle'),
+        sub: modelAndAgent,
+        rows: tipRows,
+        hint: t('ovMetric.tipSpeedHint'),
+      };
+    }
     return {
       key: 'tps',
       label: t('ovMetric.tps'),
       icon: 'dot',
       iconSize: 10,
       isPulsing: Boolean(active.isRunning),
-      valueText: formatMetric(active.latestTokPerSec, ' tok/s'),
+      valueText: hasDecode
+        ? formatMetric(active.latestTokPerSec, '')
+        : formatMetric(active.latestTokPerSec, ' tok/s'),
+      valueExtraText: hasDecode ? formatSpeedMetric(decode.value, ' t/s') : '',
       valueClass: speedTone ? `cell-value ${speedTone}` : 'cell-value',
+      tip,
       subText: reason
         ? !hasSpeed
           ? `${reason} · ${modelAndAgent}`
@@ -20044,17 +20246,43 @@ function resolveOverviewMetricCell(metricKey, cellCtx = {}) {
   if (metricKey === 'avg_tps') {
     const hasAvgSpeed = Number.isFinite(active.avgTokPerSec) && Number(active.avgTokPerSec) > 0;
     const avgSpeedTone = hasAnySteps && hasAvgSpeed ? getSpeedToneClass(active.avgTokPerSec) : '';
+    const decodeAvg = hasAvgSpeed ? summarizeStepDecodeSpeed(active.recentSteps) : null;
+    const hasDecodeAvg = decodeAvg?.avgTokPerSec != null;
+    const validSamplesText = t('ovMetric.subValidSamples', {
+      samples: sampleSummary(active.speedSummary),
+    });
+    const tip = hasDecodeAvg
+      ? {
+          severity: 'timing',
+          title: t('ovMetric.tipAvgSpeedTitle'),
+          sub: validSamplesText,
+          rows: [
+            {
+              text: t('ovMetric.tipE2eAvgRow'),
+              value: formatSpeedMetric(active.avgTokPerSec, ' tok/s'),
+              toneClass: avgSpeedTone,
+            },
+            {
+              text: t('ovMetric.tipDecodeAvgRow'),
+              value: formatSpeedMetric(decodeAvg.avgTokPerSec, ' tok/s'),
+            },
+          ],
+          hint: t('ovMetric.tipAvgSpeedHint'),
+        }
+      : null;
     return {
       key: 'avg_tps',
       label: t('ovMetric.avg_tps'),
       icon: 'pulse',
       iconSize: 11,
       isPulsing: false,
-      valueText: formatMetric(active.avgTokPerSec, ' tok/s'),
+      valueText: hasDecodeAvg
+        ? formatMetric(active.avgTokPerSec, '')
+        : formatMetric(active.avgTokPerSec, ' tok/s'),
+      valueExtraText: hasDecodeAvg ? formatSpeedMetric(decodeAvg.avgTokPerSec, ' t/s') : '',
       valueClass: avgSpeedTone ? `cell-value ${avgSpeedTone}` : 'cell-value',
-      subText: t('ovMetric.subValidSamples', {
-        samples: sampleSummary(active.speedSummary),
-      }),
+      tip,
+      subText: validSamplesText,
       subClass: 'cell-sub',
     };
   }
@@ -20217,19 +20445,102 @@ const MetricMatrixWidget = defineComponent({
     });
     patchStyleVar(matrixEl, '--matrix-cols', '4');
 
+    const tipTitleEl = h('div', { className: 'step-anomaly-tip-title' });
+    const tipSubEl = h('div', { className: 'step-anomaly-tip-sub text-mono', hidden: true });
+    const tipHeadEl = h('div', { className: 'step-anomaly-tip-head' }, [tipTitleEl, tipSubEl]);
+    const tipListEl = h('div', { className: 'step-anomaly-tip-list' });
+    const tipHintEl = h('div', { className: 'step-anomaly-tip-hint', hidden: true });
+    const tipEl = h(
+      'div',
+      {
+        className: 'step-anomaly-tip is-timing',
+        role: 'tooltip',
+        hidden: true,
+      },
+      [tipHeadEl, tipListEl, tipHintEl]
+    );
+    const wrapEl = h('div', { className: 'telemetry-matrix-wrap' }, [matrixEl, tipEl]);
+
+    let activeTipAnchor = null;
+
+    function positionMatrixTip(anchorEl) {
+      if (
+        typeof wrapEl.getBoundingClientRect !== 'function' ||
+        typeof anchorEl?.getBoundingClientRect !== 'function'
+      ) {
+        return;
+      }
+      const wrapRect = wrapEl.getBoundingClientRect();
+      const anchorRect = anchorEl.getBoundingClientRect();
+      if (!(wrapRect.width > 0 && anchorRect.width > 0)) return;
+      const tipW = tipEl.offsetWidth || 220;
+      const topPx = Math.round(anchorRect.bottom - wrapRect.top + 6);
+      const maxLeft = Math.max(0, Math.round(wrapRect.width - tipW - 4));
+      const leftPx = Math.min(maxLeft, Math.max(0, Math.round(anchorRect.left - wrapRect.left)));
+      tipEl.style.top = `${topPx}px`;
+      tipEl.style.left = `${leftPx}px`;
+    }
+
+    function hideMatrixTip() {
+      activeTipAnchor = null;
+      patchAttr(tipEl, 'hidden', true);
+    }
+
+    function showMatrixTip(anchorEl, diag) {
+      if (!anchorEl || !diag || !diag.title) {
+        hideMatrixTip();
+        return;
+      }
+      activeTipAnchor = anchorEl;
+      patchText(tipTitleEl, diag.title);
+      patchAttr(tipSubEl, 'hidden', !diag.sub);
+      if (diag.sub) patchText(tipSubEl, diag.sub);
+
+      while (tipListEl.firstChild) {
+        tipListEl.removeChild(tipListEl.firstChild);
+      }
+      const rows = Array.isArray(diag.rows) ? diag.rows : [];
+      for (const row of rows) {
+        tipListEl.appendChild(
+          h('div', { className: 'step-anomaly-tip-item' }, [
+            h('div', { className: 'step-anomaly-tip-row is-kv' }, [
+              h('span', { className: 'step-anomaly-tip-k', text: row.text }),
+              h('span', {
+                className: `step-anomaly-tip-v text-mono${row.toneClass ? ` ${row.toneClass}` : ''}`,
+                text: row.value,
+              }),
+            ]),
+          ])
+        );
+      }
+      patchAttr(tipListEl, 'hidden', rows.length === 0);
+      patchAttr(tipHintEl, 'hidden', !diag.hint);
+      if (diag.hint) patchText(tipHintEl, diag.hint);
+
+      patchAttr(tipEl, 'hidden', false);
+      positionMatrixTip(anchorEl);
+    }
+
     function createMetricCellNode() {
       const labelSpan = h('span', { text: '—' });
       const iconSvg = createSvgIcon('pulse', { size: 11 });
       const valueEl = h('strong', { className: 'cell-value', text: '—' });
+      const valueSepEl = h('span', { className: 'cell-value-sep', text: '|', hidden: true });
+      const valueExtraEl = h('span', { className: 'cell-value-extra', hidden: true });
+      const valueRowEl = h('div', { className: 'cell-value-row' }, [
+        valueEl,
+        valueSepEl,
+        valueExtraEl,
+      ]);
       const subEl = h('span', { className: 'cell-sub', text: '—' });
       const el = h('div', { className: 'matrix-cell' }, [
         h('div', { className: 'cell-label' }, [labelSpan, iconSvg]),
-        valueEl,
+        valueRowEl,
         subEl,
       ]);
       return {
         el,
-        refs: { labelSpan, iconSvg, valueEl, subEl },
+        refs: { el, labelSpan, iconSvg, valueEl, valueSepEl, valueExtraEl, subEl, tip: null },
       };
     }
 
@@ -20243,7 +20554,8 @@ const MetricMatrixWidget = defineComponent({
       const { hasSubagents, scopedConv, ctxAgent } = resolveScopedConversation(
         data,
         'all',
-        getCtxAgentId()
+        getCtxAgentId(),
+        true
       );
       const active = scopedConv || data?.activeConversation || {};
       const ctx = ctxAgent?.context || active.context || {};
@@ -20261,10 +20573,15 @@ const MetricMatrixWidget = defineComponent({
         })
       );
 
+      let activeTipRefreshed = false;
       patchKeyedList(matrixEl, cells, {
         keyFn: (cell) => cell.key,
-        sigFn: (cell) =>
-          `${locale}:${cell.key}:${cell.label}:${cell.icon}:${cell.isPulsing}:${cell.valueClass}:${cell.valueText}:${cell.subClass}:${cell.subText}`,
+        sigFn: (cell) => {
+          const tipSig = cell.tip
+            ? `${cell.tip.title}|${cell.tip.sub}|${(cell.tip.rows || []).map((r) => `${r.text}=${r.value}`).join(';')}`
+            : '';
+          return `${locale}:${cell.key}:${cell.label}:${cell.icon}:${cell.isPulsing}:${cell.valueClass}:${cell.valueText}:${cell.valueExtraText || ''}:${tipSig}:${cell.subClass}:${cell.subText}`;
+        },
         createRow: createMetricCellNode,
         updateRow: (refs, cell) => {
           patchText(refs.labelSpan, cell.label);
@@ -20274,18 +20591,42 @@ const MetricMatrixWidget = defineComponent({
           patchClasses(refs.iconSvg, { 'is-pulsing': Boolean(cell.isPulsing) });
           patchAttr(refs.valueEl, 'class', cell.valueClass);
           patchText(refs.valueEl, cell.valueText);
+          const hasExtra = Boolean(cell.valueExtraText);
+          patchAttr(refs.valueSepEl, 'hidden', !hasExtra);
+          patchText(refs.valueExtraEl, cell.valueExtraText || '');
+          patchAttr(refs.valueExtraEl, 'hidden', !hasExtra);
+          refs.tip = cell.tip || null;
+          if (refs.tip) {
+            refs.el.onmouseenter = () => showMatrixTip(refs.el, refs.tip);
+            refs.el.onmouseleave = hideMatrixTip;
+            if (activeTipAnchor === refs.el && !tipEl.hasAttribute('hidden')) {
+              showMatrixTip(refs.el, refs.tip);
+              activeTipRefreshed = true;
+            }
+          } else {
+            refs.el.onmouseenter = null;
+            refs.el.onmouseleave = null;
+            if (activeTipAnchor === refs.el) {
+              hideMatrixTip();
+            }
+          }
           patchAttr(refs.subEl, 'class', cell.subClass);
           patchText(refs.subEl, cell.subText);
         },
       });
+      if (activeTipAnchor && !activeTipRefreshed && !tipEl.hasAttribute('hidden')) {
+        if (!activeTipAnchor.isConnected) {
+          hideMatrixTip();
+        }
+      }
     }
 
     // Initialize default 4-cell skeleton so hover/overview has zero initial height jump
     update({ data: null });
 
     return {
-      el: matrixEl,
-      refs: { update },
+      el: wrapEl,
+      refs: { update, matrixEl, tipEl },
     };
   },
 });
@@ -23019,7 +23360,7 @@ const STEP_COLUMN_REGISTRY = Object.freeze({
     thLabel: () => t('stepCol.tps.th'),
     optLabel: () => t('stepCol.tps.opt'),
     sigPart: (st, ctx) =>
-      `${st.tokPerSec}:${st.selectedSpeedReason || ''}:${ctx?.showStepSpeedColor === true ? 1 : 0}`,
+      `${st.tokPerSec}:${st.selectedSpeedReason || ''}:${st.nativeStreamSec ?? st.streamDurationSec ?? ''}:${st.ttftSec ?? ''}:${st.totalDurationSec ?? st.durationSec ?? ''}:${st.outputTokens ?? ''}:${st.hasToolCalls ? 1 : 0}:${ctx?.showStepSpeedColor === true ? 1 : 0}`,
     sortValue: (st) => finiteSortNum(st?.tokPerSec, { allowZero: false }),
     createCell: () => {
       const speedMain = h('strong', {
@@ -23046,7 +23387,13 @@ const STEP_COLUMN_REGISTRY = Object.freeze({
             : 'tone-muted';
       patchAttr(refs.speedMain, 'class', toneCls ? `cell-value ${toneCls}` : 'cell-value');
       const reason = speedReasonText(st.selectedSpeedReason);
-      if (reason && !refs.speedReason) {
+      const decode = !reason && hasValidSpeed ? resolveStepDecodeSpeed(st) : null;
+      const subText =
+        reason ||
+        (decode?.value != null
+          ? t('steps.decodeSpeedSub', { val: formatSpeedMetric(decode.value, ' tok/s') })
+          : '');
+      if (subText && !refs.speedReason) {
         refs.speedReason = h('div', {
           className: 'text-muted',
           style: 'font-size: var(--fs-xs);',
@@ -23054,8 +23401,8 @@ const STEP_COLUMN_REGISTRY = Object.freeze({
         refs.wrapEl.appendChild(refs.speedReason);
       }
       if (refs.speedReason) {
-        patchText(refs.speedReason, reason);
-        patchAttr(refs.speedReason, 'hidden', !reason);
+        patchText(refs.speedReason, subText);
+        patchAttr(refs.speedReason, 'hidden', !subText);
       }
     },
   },
@@ -24130,6 +24477,8 @@ function buildColumnSizerSpec(tableSteps, colKeys, wantedSet, cellCtx) {
   const modelCandidates = needModel ? new Map() : null;
   let maxTpsVal = -1;
   let maxTpsObj = null;
+  let maxDecodeTpsVal = -1;
+  let maxDecodeTpsObj = null;
   const reasonCandidates = needTps ? new Set() : null;
   let maxTtftVal = -1;
   let bestTtftObj = firstStep;
@@ -24212,6 +24561,12 @@ function buildColumnSizerSpec(tableSteps, colKeys, wantedSet, cellCtx) {
       }
       if (st.selectedSpeedReason) {
         reasonCandidates.add(st.selectedSpeedReason);
+      } else if (Number.isFinite(tpsVal) && tpsVal > 0) {
+        const decode = resolveStepDecodeSpeed(st);
+        if (decode.value !== null && (!maxDecodeTpsObj || decode.value > maxDecodeTpsVal)) {
+          maxDecodeTpsVal = decode.value;
+          maxDecodeTpsObj = st;
+        }
       }
     }
 
@@ -24355,11 +24710,33 @@ function buildColumnSizerSpec(tableSteps, colKeys, wantedSet, cellCtx) {
         }
       }
     }
-    colSteps.tps = {
-      ...(maxTpsObj || firstStep),
-      tokPerSec: maxTpsObj ? maxTpsObj.tokPerSec : firstStep.tokPerSec,
-      selectedSpeedReason: longestReasonKey,
-    };
+    const decodeWidth =
+      maxDecodeTpsObj && maxDecodeTpsVal > 0
+        ? estProportionalTextWidth(
+            t('steps.decodeSpeedSub', { val: formatSpeedMetric(maxDecodeTpsVal, ' tok/s') })
+          )
+        : 0;
+    const useDecodeSubSizer = decodeWidth > longestReasonWidth && maxDecodeTpsObj;
+    const baseTpsObj = maxTpsObj || firstStep;
+    colSteps.tps = useDecodeSubSizer
+      ? {
+          ...baseTpsObj,
+          tokPerSec: maxTpsObj ? maxTpsObj.tokPerSec : firstStep.tokPerSec,
+          selectedSpeedReason: null,
+          outputTokens: maxDecodeTpsObj.outputTokens,
+          nativeStreamSec: maxDecodeTpsObj.nativeStreamSec,
+          streamDurationSec: maxDecodeTpsObj.streamDurationSec,
+          nativeTtftSec: maxDecodeTpsObj.nativeTtftSec,
+          ttftSec: maxDecodeTpsObj.ttftSec,
+          totalDurationSec: maxDecodeTpsObj.totalDurationSec,
+          durationSec: maxDecodeTpsObj.durationSec,
+          hasToolCalls: maxDecodeTpsObj.hasToolCalls,
+        }
+      : {
+          ...baseTpsObj,
+          tokPerSec: maxTpsObj ? maxTpsObj.tokPerSec : firstStep.tokPerSec,
+          selectedSpeedReason: longestReasonKey,
+        };
   }
   if (needTtft) colSteps.ttft = bestTtftObj;
   if (needDuration) colSteps.duration = bestDurObj;
@@ -25488,7 +25865,8 @@ const StepTableWidget = defineComponent({
 
           const hasTimingTip = hasStepTimingData(st);
           const timingDiagGetter = hasTimingTip ? () => buildStepTimingDiagnostic(st) : null;
-          const isFirstTimingCol = firstColKey === 'ttft' || firstColKey === 'duration';
+          const isFirstTimingCol =
+            firstColKey === 'tps' || firstColKey === 'ttft' || firstColKey === 'duration';
 
           const hoverTd = showRowRail && prompt ? firstTd : null;
           if (refs.hoverTd !== hoverTd) clearCellHover(refs.hoverTd);
@@ -25511,7 +25889,7 @@ const StepTableWidget = defineComponent({
           if (!refs.timingHoverTds) refs.timingHoverTds = new Set();
           const nextTimingTds = new Set();
           if (timingDiagGetter) {
-            for (const timingColKey of ['ttft', 'duration']) {
+            for (const timingColKey of ['tps', 'ttft', 'duration']) {
               const timingTd = refs.cellMap.get(timingColKey)?.td || null;
               if (!timingTd || timingTd === hoverTd) continue;
               nextTimingTds.add(timingTd);
@@ -25779,8 +26157,15 @@ const StepTableWidget = defineComponent({
         if (hasTpsCol) {
           hasReasonFlags = new Uint8Array(tableSteps.length);
           for (let i = 0; i < tableSteps.length; i++) {
-            const rawReason = tableSteps[i]?.selectedSpeedReason;
-            if (rawReason && speedReasonText(rawReason)) {
+            const st = tableSteps[i];
+            const rawReason = st?.selectedSpeedReason;
+            const hasReason = Boolean(rawReason && speedReasonText(rawReason));
+            const hasDecode =
+              !hasReason &&
+              Number.isFinite(Number(st?.tokPerSec)) &&
+              Number(st?.tokPerSec) > 0 &&
+              resolveStepDecodeSpeed(st).value !== null;
+            if (hasReason || hasDecode) {
               hasReasonFlags[i] = 1;
               hasAnyReason = true;
             }

@@ -2168,6 +2168,12 @@ html[data-standalone="true"] .app-shell {
   flex-shrink: 0;
 }
 
+.telemetry-matrix-wrap {
+  position: relative;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
 .telemetry-matrix {
   display: grid;
   grid-template-columns: repeat(var(--matrix-cols, 4), minmax(0, 1fr));
@@ -2196,6 +2202,13 @@ html[data-standalone="true"] .app-shell {
   color: var(--text-secondary);
 }
 
+.cell-value-row {
+  display: flex;
+  align-items: baseline;
+  gap: 1px;
+  min-width: 0;
+}
+
 .cell-value {
   font-size: var(--fs-lg);
   font-weight: 700;
@@ -2203,6 +2216,28 @@ html[data-standalone="true"] .app-shell {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.cell-value-row .cell-value {
+  flex-shrink: 0;
+}
+
+.cell-value-sep {
+  font-size: var(--fs-lg);
+  font-weight: 400;
+  color: var(--text-muted);
+  margin: 0 1px;
+  flex-shrink: 0;
+}
+
+.cell-value-extra {
+  font-size: var(--fs-lg);
+  font-weight: 700;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .cell-value.accent-speed,

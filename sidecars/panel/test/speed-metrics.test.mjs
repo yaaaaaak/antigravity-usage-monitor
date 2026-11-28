@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {extractContextBreakdown, extractLiveActivity, extractModelSteps, normalizeCachedStep, speedMetric, summarizeSpeed, summarizeTtft} from '../trajectory-metrics.mjs';
+import {resolveStepDecodeSpeed, summarizeStepDecodeSpeed} from '../shared/telemetry-display-rules.mjs';
 
 function sample({total=12,ttft='2s',stream='10s',output=1100,thinking=100,response=1000,
   thinkingDuration='4s',tools=false,text=true,status='CORTEX_STEP_STATUS_DONE'}={}) {
@@ -405,4 +406,69 @@ test('extractContextBreakdown parses split top-level SKILLS, RULES, SUBAGENTS, a
   assert.equal(breakdown.toolResultsTokens, 105867);
   assert.equal(breakdown.messagesTokens, 126431);
   assert.equal(breakdown.totalTokens, 148852);
+});
+
+test('resolveStepDecodeSpeed and summarizeStepDecodeSpeed compute output-phase TPS while withholding buffered tool bursts', () => {
+  const normalStream = resolveStepDecodeSpeed({
+    tokPerSec: 30,
+    outputTokens: 600,
+    ttftSec: 15,
+    nativeStreamSec: 5,
+    totalDurationSec: 20,
+    hasToolCalls: false,
+  });
+  assert.equal(normalStream.value, 120);
+  assert.equal(normalStream.source, 'stream');
+  assert.equal(normalStream.reason, null);
+
+  const afterTtftFallback = resolveStepDecodeSpeed({
+    tokPerSec: 25,
+    outputTokens: 250,
+    ttftSec: 8,
+    totalDurationSec: 10,
+    hasToolCalls: false,
+  });
+  assert.equal(afterTtftFallback.value, 125);
+  assert.equal(afterTtftFallback.source, 'after_ttft');
+
+  const bufferedTool = resolveStepDecodeSpeed({
+    tokPerSec: 10,
+    outputTokens: 100,
+    ttftSec: 9.8,
+    nativeStreamSec: 0.2,
+    totalDurationSec: 10,
+    hasToolCalls: true,
+  });
+  assert.equal(bufferedTool.value, null);
+  assert.equal(bufferedTool.reason, 'buffered_tool');
+
+  const shortSample = {
+    tokPerSec: 10,
+    outputTokens: 40,
+    ttftSec: 3,
+    nativeStreamSec: 1,
+    totalDurationSec: 4,
+    hasToolCalls: false,
+  };
+  const validA = {
+    tokPerSec: 30,
+    outputTokens: 300,
+    ttftSec: 7,
+    nativeStreamSec: 3,
+    totalDurationSec: 10,
+    hasToolCalls: false,
+  };
+  const validB = {
+    tokPerSec: 20,
+    outputTokens: 100,
+    ttftSec: 3,
+    nativeStreamSec: 2,
+    totalDurationSec: 5,
+    hasToolCalls: false,
+  };
+  const summary = summarizeStepDecodeSpeed([shortSample, validA, validB]);
+  assert.equal(summary.sampleCount, 2);
+  assert.equal(summary.tokens, 400);
+  assert.equal(summary.seconds, 5);
+  assert.equal(summary.avgTokPerSec, 80);
 });

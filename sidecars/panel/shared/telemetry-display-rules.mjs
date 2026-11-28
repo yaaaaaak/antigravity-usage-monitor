@@ -234,6 +234,113 @@ export function resolveCapsuleQuotaSlotPct(quotas, slotKey) {
   return Math.max(0, Math.min(100, Math.round(rawPct)));
 }
 
+export const MIN_DECODE_DURATION_SECONDS = 0.3;
+export const MIN_BUFFERED_TOOL_DECODE_SECONDS = 0.5;
+
+function readNonNegativeSec(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const num = Number(val);
+  return Number.isFinite(num) && num >= 0 ? num : null;
+}
+
+/**
+ * 计算单步“纯输出阶段（Decode）”生成速率（扣除首字等待 TTFT / 采用原生流式耗时）。
+ * 仅在已完成且非压缩/非生图步上生效，并拦截工具调用缓冲导致的极短流式突发假峰值。
+ *
+ * @param {object|null|undefined} st
+ * @returns {{ value: number|null, seconds: number|null, source: 'stream'|'after_ttft'|null, reason: 'buffered_tool'|'short_stream'|'unavailable'|null }}
+ */
+export function resolveStepDecodeSpeed(st) {
+  const missing = (reason = 'unavailable', seconds = null, source = null) => ({
+    value: null,
+    seconds,
+    source,
+    reason,
+  });
+
+  if (!st || typeof st !== 'object' || st.isCompactionStep || st.isImageGenStep) {
+    return missing();
+  }
+  const e2eSpeed = st.tokPerSec ?? st.totalTokPerSec;
+  if (e2eSpeed == null || !Number.isFinite(Number(e2eSpeed))) {
+    return missing();
+  }
+  const outputTokens = Number(st.outputTokens);
+  if (!Number.isFinite(outputTokens) || outputTokens <= 0) {
+    return missing();
+  }
+
+  const total = readNonNegativeSec(st.totalDurationSec ?? st.durationSec);
+  const ttft = readNonNegativeSec(st.nativeTtftSec ?? st.ttftSec);
+  const nativeStream = readNonNegativeSec(st.nativeStreamSec ?? st.streamDurationSec);
+
+  let decodeSec = null;
+  let source = null;
+  if (nativeStream !== null && nativeStream > 0) {
+    if (total !== null && total > 0 && nativeStream > total + 0.01) {
+      return missing('unavailable');
+    }
+    decodeSec = nativeStream;
+    source = 'stream';
+  } else if (total !== null && ttft !== null && total > ttft && ttft <= total + 0.01) {
+    decodeSec = +(total - ttft).toFixed(6);
+    source = 'after_ttft';
+  } else {
+    return missing('unavailable');
+  }
+
+  if (
+    st.hasToolCalls &&
+    decodeSec < MIN_BUFFERED_TOOL_DECODE_SECONDS &&
+    ttft !== null &&
+    ttft >= 2
+  ) {
+    return missing('buffered_tool', decodeSec, source);
+  }
+  if (decodeSec < MIN_DECODE_DURATION_SECONDS) {
+    return missing('short_stream', decodeSec, source);
+  }
+
+  return {
+    value: outputTokens / decodeSec,
+    seconds: decodeSec,
+    source,
+    reason: null,
+  };
+}
+
+/**
+ * 汇总一组步骤的加权平均纯输出速率（总有效输出 Tokens / 总有效输出阶段耗时）。
+ *
+ * @param {Array<object>} steps
+ * @param {{ minOutputTokens?: number }} [opts]
+ * @returns {{ tokens: number, seconds: number, sampleCount: number, avgTokPerSec: number|null }}
+ */
+export function summarizeStepDecodeSpeed(steps, { minOutputTokens = 50 } = {}) {
+  let tokens = 0;
+  let seconds = 0;
+  let sampleCount = 0;
+  if (Array.isArray(steps)) {
+    for (let i = 0; i < steps.length; i += 1) {
+      const st = steps[i];
+      if (!st || st.isCompactionStep || st.isImageGenStep) continue;
+      const outTok = Number(st.outputTokens || 0);
+      if (!Number.isFinite(outTok) || outTok < minOutputTokens) continue;
+      const decode = resolveStepDecodeSpeed(st);
+      if (decode.value === null || !(decode.seconds > 0)) continue;
+      tokens += outTok;
+      seconds += decode.seconds;
+      sampleCount += 1;
+    }
+  }
+  return {
+    tokens,
+    seconds,
+    sampleCount,
+    avgTokPerSec: seconds > 0 ? tokens / seconds : null,
+  };
+}
+
 /**
  * 使用最大余数法（Hamilton 方法）将各非零分桶等比缩放至目标整数总和，
  * 保证 0 值通道绝不被凭空分配余数，且缩放后各分桶之和精确等于 `targetTotal`。

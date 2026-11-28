@@ -19,6 +19,8 @@ import {
   hasStepTimingData,
 } from '../src/core/formatters.js';
 import { ContextSegmentMeter } from '../src/components/ui/ContextSegmentMeter.js';
+import { MetricMatrixWidget } from '../src/components/widgets/MetricMatrixWidget.js';
+import { resolveOverviewMetricCell } from '../src/registries/metricRegistry.js';
 import { STEP_COLUMN_REGISTRY } from '../src/registries/stepColumnRegistry.js';
 import { StepTableWidget } from '../src/components/widgets/StepTableWidget.js';
 import {
@@ -1120,6 +1122,142 @@ test('buildStepTimingDiagnostic and StepTableWidget TTFT/duration hover tooltips
       Array.from(tipEl.querySelectorAll('.step-anomaly-tip-v')).map((el) => el.textContent),
       ['2.40s (60%)', '1.60s']
     );
+  } finally {
+    widget?.destroy();
+    setI18nLanguage(prevLang);
+    env.restore();
+  }
+});
+
+test('dual speed display renders output-phase TPS in step tps cell, overview cells, and timing tooltip', () => {
+  const env = installMockBrowser();
+  const prevLang = i18nStore.getState().language;
+  let widget = null;
+  try {
+    setI18nLanguage('zh-CN');
+
+    const step = {
+      stepIndex: 1,
+      modelLabel: 'Gemini 4 Neon',
+      modelShort: '4-neon',
+      tokPerSec: 30,
+      ttftSec: 8,
+      nativeTtftSec: 8,
+      nativeStreamSec: 2,
+      totalDurationSec: 10,
+      outputTokens: 300,
+      hasToolCalls: false,
+    };
+
+    const tpsCell = STEP_COLUMN_REGISTRY.tps.createCell();
+    STEP_COLUMN_REGISTRY.tps.updateCell(tpsCell.refs, step, { showStepSpeedColor: false });
+    assert.equal(tpsCell.refs.speedMain.textContent, '30.0 tok/s');
+    assert.equal(tpsCell.refs.speedReason.textContent, '纯输出 150 tok/s');
+
+    const ovTps = resolveOverviewMetricCell('tps', {
+      active: {
+        stepCount: 1,
+        latestTokPerSec: 30,
+        activeModelShort: '4-neon',
+        activeModelLabel: 'Gemini 4 Neon',
+        recentSteps: [step],
+      },
+    });
+    assert.equal(ovTps.valueText, '30.0');
+    assert.equal(ovTps.valueExtraText, '150 t/s');
+    assert.equal(ovTps.tip.title, '输出速度口径');
+    assert.equal(ovTps.tip.rows[0].value, '30.0 tok/s');
+    assert.equal(ovTps.tip.rows[1].value, '150 tok/s');
+
+    const ovAvg = resolveOverviewMetricCell('avg_tps', {
+      active: {
+        stepCount: 1,
+        avgTokPerSec: 30,
+        speedSummary: { sampleCount: 1, excludedCount: 0 },
+        recentSteps: [step],
+      },
+    });
+    assert.equal(ovAvg.valueText, '30.0');
+    assert.equal(ovAvg.valueExtraText, '150 t/s');
+    assert.equal(ovAvg.tip.title, '平均速度口径');
+
+    const matrix = MetricMatrixWidget({});
+    matrix.refs.update({
+      data: {
+        settings: { overviewMetrics: ['tps', 'ttft', 'avg_tps', 'step_cost'] },
+        activeConversation: {
+          cascadeId: 'cid-multi',
+          hasSubagents: true,
+          stepCount: 1,
+          latestTokPerSec: 30,
+          avgTokPerSec: 30,
+          speedSummary: { sampleCount: 1, excludedCount: 0 },
+          agents: [
+            { agentId: 'main', isMain: true, stepCount: 0, recentSteps: [] },
+            {
+              agentId: 'sub-1',
+              isMain: false,
+              stepCount: 1,
+              latestTokPerSec: 30,
+              avgTokPerSec: 30,
+              recentSteps: [step],
+            },
+          ],
+          aggregated: {
+            agentId: 'all',
+            stepCount: 1,
+            latestTokPerSec: 30,
+            avgTokPerSec: 30,
+            speedSummary: { sampleCount: 1, excludedCount: 0 },
+          },
+        },
+      },
+    });
+    const extraEls = Array.from(matrix.el.querySelectorAll('.cell-value-extra')).filter(
+      (el) => !el.hasAttribute('hidden')
+    );
+    assert.equal(extraEls.length, 2);
+    assert.equal(extraEls[0].textContent, '150 t/s');
+    assert.equal(extraEls[1].textContent, '150 t/s');
+    const sepEls = Array.from(matrix.el.querySelectorAll('.cell-value-sep')).filter(
+      (el) => !el.hasAttribute('hidden')
+    );
+    assert.equal(sepEls.length, 2);
+
+    const tpsMatrixCell = matrix.refs.matrixEl.children[0];
+    assert.equal(typeof tpsMatrixCell.onmouseenter, 'function');
+    tpsMatrixCell.onmouseenter();
+    assert.equal(matrix.refs.tipEl.hasAttribute('hidden'), false);
+    assert.equal(matrix.refs.tipEl.classList.contains('is-timing'), true);
+    assert.equal(
+      matrix.refs.tipEl.querySelector('.step-anomaly-tip-title').textContent,
+      '输出速度口径'
+    );
+    tpsMatrixCell.onmouseleave();
+    assert.equal(matrix.refs.tipEl.hasAttribute('hidden'), true);
+    matrix.destroy();
+
+    const diag = buildStepTimingDiagnostic(step);
+    assert.match(diag.hint, /纯输出 150 tok\/s（扣首字，端到端 30\.0 tok\/s）/);
+
+    widget = StepTableWidget({ standalone: true });
+    widget.refs.renderStepTable(
+      [step],
+      'conv-dual-tps',
+      ['step', 'model', 'tps', 'cost'],
+      'zh-CN',
+      { hasSubagents: false, showStepAgentBadge: false, showStepTurnRail: false }
+    );
+    const tpsTd = widget.refs.stepsTbody.children[0].children[2];
+    assert.equal(typeof tpsTd.onmouseenter, 'function');
+    tpsTd.onmouseenter();
+    assert.equal(widget.refs.anomalyTipEl.hasAttribute('hidden'), false);
+    assert.match(widget.refs.anomalyTipEl.querySelector('.step-anomaly-tip-hint').textContent, /纯输出 150 tok\/s/);
+    tpsTd.onmouseleave({});
+
+    setI18nLanguage('en-US');
+    STEP_COLUMN_REGISTRY.tps.updateCell(tpsCell.refs, step, { showStepSpeedColor: false });
+    assert.equal(tpsCell.refs.speedReason.textContent, 'Out 150 tok/s');
   } finally {
     widget?.destroy();
     setI18nLanguage(prevLang);

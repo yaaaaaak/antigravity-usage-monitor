@@ -3,7 +3,10 @@
  * 保持零 DOM 耦合和单遍 O(N) 高性能，供 `StepsDetailView` 及单元测试直接复用。
  */
 
-import { classifyTtftTier } from '../../shared/telemetry-display-rules.mjs';
+import {
+  classifyTtftTier,
+  resolveStepDecodeSpeed,
+} from '../../shared/telemetry-display-rules.mjs';
 import {
   formatAnomalyKindLabel,
   formatCompactDateTime,
@@ -291,13 +294,16 @@ export function buildStepDiagnosticMarkdown(
       ? ` (${ctxTok >= prevContextTokens ? '+' : '-'}${formatTokensPrecise(Math.abs(ctxTok - prevContextTokens))})`
       : '';
   const wf = computeStepTimingWaterfall(st);
+  const decode = resolveStepDecodeSpeed(st);
+  const decodePart =
+    decode.value !== null ? ` | Output-phase ${formatSpeedMetric(decode.value, ' tok/s')}` : '';
   const lines = [
     `### Step #${st.stepIndex ?? '—'} · ${modelInfo.text}${st.isCompactionStep ? ' [Compaction]' : ''}`,
     `- **Time**: ${timeStr}`,
     ...(modelInfo.title && modelInfo.title !== modelInfo.text
       ? [`- **Model ID**: \`${modelInfo.title}\``]
       : []),
-    `- **Speed / Timing**: ${formatSpeedMetric(st.tokPerSec, ' tok/s')} | TTFT ${formatMetric(st.ttftSec, 's')} | Total ${wf ? formatTimingDetailSec(wf.totalSec) : '—'}${st.selectedSpeedReason ? ` (${speedReasonText(st.selectedSpeedReason) || st.selectedSpeedReason})` : ''}`,
+    `- **Speed / Timing**: ${formatSpeedMetric(st.tokPerSec, ' tok/s')}${decodePart} | TTFT ${formatMetric(st.ttftSec, 's')} | Total ${wf ? formatTimingDetailSec(wf.totalSec) : '—'}${st.selectedSpeedReason ? ` (${speedReasonText(st.selectedSpeedReason) || st.selectedSpeedReason})` : ''}`,
     `- **Tokens**: Input ${formatTokensPrecise(st.inputTokens || 0)} | Cache ${formatTokensPrecise(st.cacheReadTokens || 0)} (${cachePct}) | Output ${formatTokensPrecise(st.outputTokens || 0)} (Think ${formatTokensPrecise(st.thinkingTokens || 0)} / Reply ${formatTokensPrecise(st.responseTokens || 0)})`,
     `- **Context / Cost**: ${formatTokensPrecise(ctxTok)}${ctxDelta} | ${formatUsd(st.costUsd, { precise: true })}`,
   ];

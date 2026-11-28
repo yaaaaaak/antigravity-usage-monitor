@@ -9,6 +9,8 @@ import {
   formatAgentBadgeText,
   formatCachePct,
   formatMetric,
+  formatSpeedMetric,
+  formatTimingDetailSec,
   formatTokens,
   formatUsd,
   getCacheToneClass,
@@ -26,6 +28,8 @@ import {
   formatCompactCapsuleTtft,
   hasArgonWeeklyQuotaPool,
   resolveCapsuleQuotaSlotPct,
+  resolveStepDecodeSpeed,
+  summarizeStepDecodeSpeed,
 } from '../../shared/telemetry-display-rules.mjs';
 
 export {
@@ -445,14 +449,69 @@ export function resolveOverviewMetricCell(metricKey, cellCtx = {}) {
       hasSubagents && badgeStr ? `[${badgeStr}] ${activeModelDisplay}` : activeModelDisplay;
     const hasSpeed = Number.isFinite(active.latestTokPerSec) && Number(active.latestTokPerSec) > 0;
     const speedTone = hasAnySteps && hasSpeed ? getSpeedToneClass(active.latestTokPerSec) : '';
+    const recentSteps = Array.isArray(active.recentSteps) ? active.recentSteps : [];
+    const latestStep =
+      hasSpeed && recentSteps.length > 0
+        ? recentSteps.find(
+            (st) =>
+              st &&
+              !st.isCompactionStep &&
+              !st.isImageGenStep &&
+              st.tokPerSec != null &&
+              Math.abs(Number(st.tokPerSec) - Number(active.latestTokPerSec)) <= 0.15
+          ) || recentSteps[0]
+        : null;
+    const decode = latestStep ? resolveStepDecodeSpeed(latestStep) : null;
+    const hasDecode = hasSpeed && decode?.value != null;
+    let tip = null;
+    if (hasDecode) {
+      const tipRows = [
+        {
+          text: t('ovMetric.tipE2eRow'),
+          value: formatSpeedMetric(active.latestTokPerSec, ' tok/s'),
+          toneClass: speedTone,
+        },
+        {
+          text: t('ovMetric.tipDecodeRow'),
+          value: formatSpeedMetric(decode.value, ' tok/s'),
+        },
+      ];
+      const stepTtft = Number(latestStep?.nativeTtftSec ?? latestStep?.ttftSec);
+      if (Number.isFinite(stepTtft) && stepTtft >= 0) {
+        tipRows.push({
+          text: t('steps.timingTtftLabel'),
+          value: formatTimingDetailSec(stepTtft),
+        });
+      }
+      if (Number.isFinite(decode.seconds) && decode.seconds > 0) {
+        tipRows.push({
+          text:
+            decode.source === 'stream'
+              ? t('steps.timingStreamLabel')
+              : t('steps.timingAfterTtftLabel'),
+          value: formatTimingDetailSec(decode.seconds),
+        });
+      }
+      tip = {
+        severity: 'timing',
+        title: t('ovMetric.tipSpeedTitle'),
+        sub: modelAndAgent,
+        rows: tipRows,
+        hint: t('ovMetric.tipSpeedHint'),
+      };
+    }
     return {
       key: 'tps',
       label: t('ovMetric.tps'),
       icon: 'dot',
       iconSize: 10,
       isPulsing: Boolean(active.isRunning),
-      valueText: formatMetric(active.latestTokPerSec, ' tok/s'),
+      valueText: hasDecode
+        ? formatMetric(active.latestTokPerSec, '')
+        : formatMetric(active.latestTokPerSec, ' tok/s'),
+      valueExtraText: hasDecode ? formatSpeedMetric(decode.value, ' t/s') : '',
       valueClass: speedTone ? `cell-value ${speedTone}` : 'cell-value',
+      tip,
       subText: reason
         ? !hasSpeed
           ? `${reason} · ${modelAndAgent}`
@@ -482,17 +541,43 @@ export function resolveOverviewMetricCell(metricKey, cellCtx = {}) {
   if (metricKey === 'avg_tps') {
     const hasAvgSpeed = Number.isFinite(active.avgTokPerSec) && Number(active.avgTokPerSec) > 0;
     const avgSpeedTone = hasAnySteps && hasAvgSpeed ? getSpeedToneClass(active.avgTokPerSec) : '';
+    const decodeAvg = hasAvgSpeed ? summarizeStepDecodeSpeed(active.recentSteps) : null;
+    const hasDecodeAvg = decodeAvg?.avgTokPerSec != null;
+    const validSamplesText = t('ovMetric.subValidSamples', {
+      samples: sampleSummary(active.speedSummary),
+    });
+    const tip = hasDecodeAvg
+      ? {
+          severity: 'timing',
+          title: t('ovMetric.tipAvgSpeedTitle'),
+          sub: validSamplesText,
+          rows: [
+            {
+              text: t('ovMetric.tipE2eAvgRow'),
+              value: formatSpeedMetric(active.avgTokPerSec, ' tok/s'),
+              toneClass: avgSpeedTone,
+            },
+            {
+              text: t('ovMetric.tipDecodeAvgRow'),
+              value: formatSpeedMetric(decodeAvg.avgTokPerSec, ' tok/s'),
+            },
+          ],
+          hint: t('ovMetric.tipAvgSpeedHint'),
+        }
+      : null;
     return {
       key: 'avg_tps',
       label: t('ovMetric.avg_tps'),
       icon: 'pulse',
       iconSize: 11,
       isPulsing: false,
-      valueText: formatMetric(active.avgTokPerSec, ' tok/s'),
+      valueText: hasDecodeAvg
+        ? formatMetric(active.avgTokPerSec, '')
+        : formatMetric(active.avgTokPerSec, ' tok/s'),
+      valueExtraText: hasDecodeAvg ? formatSpeedMetric(decodeAvg.avgTokPerSec, ' t/s') : '',
       valueClass: avgSpeedTone ? `cell-value ${avgSpeedTone}` : 'cell-value',
-      subText: t('ovMetric.subValidSamples', {
-        samples: sampleSummary(active.speedSummary),
-      }),
+      tip,
+      subText: validSamplesText,
       subClass: 'cell-sub',
     };
   }
