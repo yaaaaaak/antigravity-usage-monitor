@@ -534,3 +534,98 @@ test(
     }
   }
 );
+
+test(
+  '180s quota cache cadence: survives 180s lag_pending pairing, 3m local activity grace & cold-start 5h calibration without false lease/external_usage',
+  { skip: !hasSqlite },
+  () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'ag-um-quota-180s-'));
+    const dbPath = join(tmpDir, 'trajectory_store.sqlite');
+
+    try {
+      const store = createTrajectoryCacheStore({ sqliteFilePath: dbPath });
+      const ledger = store.getSqliteLedger();
+      const tracker = createQuotaReservationTracker({ sqliteLedger: ledger });
+      const t0 = 1_796_020_000_000;
+
+      // Baseline: fresh 5h cycle at 0.2% ($0.05)
+      tracker.updatePools({
+        endpointId: 'local',
+        accountScope: 'cadence@example.com',
+        quotaPoolsMap: makePoolMap({ used5hPct: 0.2, usedWkPct: 29.0 }),
+        poolCycleStats: makeCycleStats({
+          cost5h: 0.05,
+          costWk: 12.0,
+          calls5h: 2,
+          callsWk: 200,
+          tokens5h: 50_000,
+          tokensWk: 40_000_000,
+          lastActivityMs: t0,
+        }),
+        quotaFetchedAtMs: t0,
+        nowMs: t0,
+      });
+
+      // T+180s: user spent $0.40 locally, but upstream quota lagged (deltaOfficial = 0) -> lag_pending
+      const t1 = t0 + 180_000;
+      tracker.updatePools({
+        endpointId: 'local',
+        accountScope: 'cadence@example.com',
+        quotaPoolsMap: makePoolMap({ used5hPct: 0.2, usedWkPct: 29.0 }),
+        poolCycleStats: makeCycleStats({
+          cost5h: 0.45,
+          costWk: 12.4,
+          calls5h: 10,
+          callsWk: 208,
+          tokens5h: 250_000,
+          tokensWk: 40_200_000,
+          modelCosts5h: { 'Gemini 4 Neon': 0.45 },
+          modelCostsWk: { 'Gemini 4 Neon': 12.4 },
+          modelTokens5h: { 'Gemini 4 Neon': 250_000 },
+          modelTokensWk: { 'Gemini 4 Neon': 40_200_000 },
+          lastActivityMs: t1 - 30_000,
+        }),
+        quotaFetchedAtMs: t1,
+        nowMs: t1,
+      });
+
+      // T+360s (180s later): upstream finally reports +2.2% (2.4%) with only +$0.10 new spend
+      // Total paired spend = $0.40 (pending) + $0.10 = $0.50 -> 4.4 %/$, must NOT trigger false lease_tentative or external_usage!
+      const t2 = t1 + 180_000;
+      const poolsT2 = makePoolMap({ used5hPct: 2.4, usedWkPct: 29.4 });
+      tracker.updatePools({
+        endpointId: 'local',
+        accountScope: 'cadence@example.com',
+        quotaPoolsMap: poolsT2,
+        poolCycleStats: makeCycleStats({
+          cost5h: 0.55,
+          costWk: 12.5,
+          calls5h: 12,
+          callsWk: 210,
+          tokens5h: 300_000,
+          tokensWk: 40_250_000,
+          modelCosts5h: { 'Gemini 4 Neon': 0.55 },
+          modelCostsWk: { 'Gemini 4 Neon': 12.5 },
+          modelTokens5h: { 'Gemini 4 Neon': 300_000 },
+          modelTokensWk: { 'Gemini 4 Neon': 40_250_000 },
+          lastActivityMs: t1, // 180s ago — must still be within QR_LOCAL_ACTIVITY_GRACE_MS (240s)
+        }),
+        quotaFetchedAtMs: t2,
+        nowMs: t2,
+      });
+
+      const gemT2 = poolsT2.get('Gemini');
+      assert.equal(gemT2.reservedLeaseCount, 0, 'Paired 180s lag_pending spend must not create false lease');
+      const snap5h = ledger.readQuotaBucketStates('local::cadence@example.com::Gemini::5h');
+      const st5h = snap5h.buckets[0].state;
+      assert.equal(st5h.hasExternalUsage, false, 'Activity 180s ago must not be misclassified as external_usage');
+      assert.equal(st5h.rateSamples, 1, 'Cold-start 180s paired step must record a calibrated rate sample');
+      assert.ok(
+        Math.abs(st5h.ratePctPerUsd - 4.4) < 0.1,
+        `Expected ~4.4 %/$, got ${st5h.ratePctPerUsd}`
+      );
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+);

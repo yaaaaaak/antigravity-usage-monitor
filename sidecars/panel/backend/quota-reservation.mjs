@@ -22,7 +22,7 @@ export const QR_LEASE_TTL_MS = 45 * 60 * 1000;
 export const QR_LEASE_GRACE_MS = 15 * 60 * 1000;
 export const QR_LEASE_IDLE_EXPIRY_MS = QR_LEASE_TTL_MS + QR_LEASE_GRACE_MS;
 export const QR_LEASE_MAX_AGE_MS = 90 * 60 * 1000;
-export const QR_PENDING_COST_TTL_MS = 60 * 1000;
+export const QR_PENDING_COST_TTL_MS = 4 * 60 * 1000;
 export const QR_CONSUME_LAG_GRACE_MS = 25 * 1000;
 export const QR_CYCLE_RESET_SHIFT_MS = 30 * 60 * 1000;
 export const QR_MIN_JUMP_EXCESS_PCT = 0.35;
@@ -44,7 +44,7 @@ export const QR_CONSUME_MIN_SHORTFALL_PCT = 0.03;
 export const QR_CONSUME_SHORTFALL_RATIO = 0.35;
 export const QR_MODEL_RATE_MIN_UI_SAMPLES = 3;
 export const QR_MODEL_SINGLE_DOMINANCE_RATIO = 0.95;
-export const QR_LOCAL_ACTIVITY_GRACE_MS = 2 * 60 * 1000;
+export const QR_LOCAL_ACTIVITY_GRACE_MS = 4 * 60 * 1000;
 export const QR_EXTERNAL_ACTIVE_WINDOW_MS = 15 * 60 * 1000;
 export const QR_EXTERNAL_MIN_IDLE_DELTA_PCT = 0.05;
 export const QR_EXTERNAL_BASELINE_USED_PCT = 0.5;
@@ -59,7 +59,7 @@ export const QR_UNCONFIRMED_NORMAL_PCT_EVICT = 0.25;
 export const QR_UNCONFIRMED_RATIO_FLOOR = 0.72;
 export const QR_TENTATIVE_NORMAL_STEPS_EVICT = 2;
 export const QR_TENTATIVE_NORMAL_PCT_EVICT = 0.12;
-export const QR_TENTATIVE_LEASE_TTL_MS = 3 * 60 * 1000;
+export const QR_TENTATIVE_LEASE_TTL_MS = 6 * 60 * 1000;
 const QR_MAX_MODELS_PER_BUCKET = 16;
 const QR_MAX_TRACKED_BUCKETS = 128;
 const QR_MAX_ACTIVE_LEASES = 16;
@@ -1846,30 +1846,61 @@ export function createQuotaReservationTracker({
 
         const outsideBounceCooldown =
           st.lastBounceAtMs === 0 || nowMs - st.lastBounceAtMs >= QR_RATE_BOUNCE_COOLDOWN_MS;
+        const sampleIntervalMs =
+          st.lastQuotaTs > 0 && safeFetchTs > st.lastQuotaTs ? safeFetchTs - st.lastQuotaTs : 0;
+        const calibCostUsd = pendingValid ? effectiveDeltaCost : rawDeltaCost;
+        const calibModelCosts = pendingValid ? effectiveDeltaModelCosts : rawDeltaModelCosts;
         const canAcceptLongCacheSample =
           rate !== null &&
           Math.abs(excessPct) < QR_MIN_JUMP_EXCESS_PCT &&
-          rawDeltaCost >= 0.15;
+          calibCostUsd >= 0.15;
+        const canAcceptColdStartLongSample =
+          rate === null &&
+          (sampleIntervalMs >= 120_000 || pendingValid) &&
+          calibCostUsd > QR_COLD_START_MAX_COST_USD &&
+          deltaOfficial / calibCostUsd <= 25;
         if (
           !rejectedLease &&
           st.activeLeases.length === 0 &&
           outsideBounceCooldown &&
-          !pendingValid &&
-          rawDeltaCost >= 0.04 &&
+          calibCostUsd >= 0.04 &&
           deltaUnpriced === 0 &&
           deltaOfficial > 0.005 &&
-          (deltaOfficial < QR_MIN_JUMP_EXCESS_PCT || canAcceptLongCacheSample)
+          (deltaOfficial < QR_MIN_JUMP_EXCESS_PCT ||
+            canAcceptLongCacheSample ||
+            canAcceptColdStartLongSample)
         ) {
+          let calibTotalModelDeltaUsd = 0;
+          let calibDominantModelKey = '';
+          let calibDominantModelDeltaUsd = 0;
+          for (const [mKey, dModel] of Object.entries(calibModelCosts)) {
+            if (!Number.isFinite(dModel) || dModel <= 1e-6) continue;
+            calibTotalModelDeltaUsd += dModel;
+            if (dModel > calibDominantModelDeltaUsd) {
+              calibDominantModelDeltaUsd = dModel;
+              calibDominantModelKey = mKey;
+            }
+          }
+          const calibModelMatchesTotal =
+            calibTotalModelDeltaUsd > 0 && calibTotalModelDeltaUsd <= calibCostUsd * 1.15 + 0.01;
+          const calibIsPureSingleModel = Boolean(
+            hasValidPrevModelBaseline &&
+              calibModelMatchesTotal &&
+              calibDominantModelKey &&
+              calibDominantModelDeltaUsd / calibTotalModelDeltaUsd >=
+                QR_MODEL_SINGLE_DOMINANCE_RATIO &&
+              calibDominantModelDeltaUsd >= 0.04
+          );
           // 纯净未租约且无近期副本抖动的增量消耗：进入滚动中位数费率校准池；纯单模型步同步校准该模型费率
           // 并行混跑多个已知费率差异显著（>=1.5x）的模型时，跳过池级 rateWindow 避免拉偏费率
           const skipPoolRateForMixedModels =
-            !isPureSingleModelStep && qrHasDivergentMixedModels(st, rawDeltaModelCosts);
+            !calibIsPureSingleModel && qrHasDivergentMixedModels(st, calibModelCosts);
           if (!skipPoolRateForMixedModels) {
-            qrRecordRateSample(st, deltaOfficial / rawDeltaCost);
+            qrRecordRateSample(st, deltaOfficial / calibCostUsd);
           }
-          if (isPureSingleModelStep) {
-            const mr = qrGetOrCreateModelRate(st, dominantModelKey, nowMs);
-            qrRecordRateSample(mr, deltaOfficial / dominantModelDeltaUsd);
+          if (calibIsPureSingleModel) {
+            const mr = qrGetOrCreateModelRate(st, calibDominantModelKey, nowMs);
+            qrRecordRateSample(mr, deltaOfficial / calibDominantModelDeltaUsd);
             mr.lastSeenMs = nowMs;
           }
         }
