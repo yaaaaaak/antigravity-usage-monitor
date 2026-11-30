@@ -348,17 +348,32 @@ test('quota-reservation: persists log, calibrated rate, and active leases across
     nowMs: T0,
   });
 
-  const t1 = T0 + 20_000;
+  // Calibrate marginal rate (1.0 %/$) via 3 clean steps before lease jump
+  let curT = T0;
+  for (let i = 1; i <= 3; i += 1) {
+    curT += 10_000;
+    trackerA.observeBucket({
+      bucketKey: key,
+      officialUsedPct: +(4.0 + i * 0.1).toFixed(4),
+      resetTimeMs: RESET_5H,
+      quotaFetchedAtMs: curT,
+      cycleCostUsd: +(4.0 + i * 0.1).toFixed(4),
+      poolLastActivityMs: curT,
+      nowMs: curT,
+    });
+  }
+
+  const t1 = curT + 20_000;
   trackerA.observeBucket({
     bucketKey: key,
-    officialUsedPct: 5.0,
+    officialUsedPct: 5.3,
     resetTimeMs: RESET_5H,
     quotaFetchedAtMs: t1,
-    cycleCostUsd: 4.05,
+    cycleCostUsd: 4.35,
     poolLastActivityMs: t1,
     nowMs: t1,
   });
-  assert.ok(storedPayload && storedPayload.events.length === 2, 'baseline + lease persisted to disk');
+  assert.ok(storedPayload && storedPayload.events.length === 5, 'baseline + 3 calibration steps + lease persisted to disk');
 
   // Simulate full plugin restart with a brand new tracker instance reading storedPayload
   const trackerB = createQuotaReservationTracker({
@@ -368,7 +383,7 @@ test('quota-reservation: persists log, calibrated rate, and active leases across
     },
   });
   const snapBeforeAnyPoll = trackerB.getLogSnapshot();
-  assert.equal(snapBeforeAnyPoll.count, 2, 'historical events immediately available after restart');
+  assert.equal(snapBeforeAnyPoll.count, 5, 'historical events immediately available after restart');
   assert.equal(snapBeforeAnyPoll.buckets[0].reservedPct, 1.0, 'active lease survives restart');
   assert.equal(snapBeforeAnyPoll.buckets[0].ratePctPerUsd, 1.0, 'calibrated rate survives restart');
 
@@ -376,15 +391,15 @@ test('quota-reservation: persists log, calibrated rate, and active leases across
   const t2 = t1 + 10 * 60 * 1000;
   const rAfterRestart = trackerB.observeBucket({
     bucketKey: key,
-    officialUsedPct: 4.05,
+    officialUsedPct: 4.35,
     resetTimeMs: RESET_5H,
     quotaFetchedAtMs: t2,
-    cycleCostUsd: 4.05,
+    cycleCostUsd: 4.35,
     poolLastActivityMs: t1,
     nowMs: t2,
   });
   assert.equal(rAfterRestart.reservedPct, 0);
-  assert.equal(trackerB.getLogSnapshot().count, 3);
+  assert.equal(trackerB.getLogSnapshot().count, 6);
 });
 
 test('quota-reservation: suppresses replica ping-pong, keeps rolling median rate clean, and ignores 0% idle reset drift', () => {
@@ -2041,8 +2056,7 @@ test('quota-reservation: 3-tier hybrid estimator unlocks cycle_ratio & anchor_sl
       ],
     ]);
 
-  // 1. Cold-start Tier 3 (cycle_ratio): solo account at 3.2% 5h / 2.4% weekly across 6 calls ($1.20, 300k tok -> $4/MTok)
-  // Unlocks immediately without waiting for 3 clean single-step diffs, while keeping reservedPct = 0
+  // 1. Cold-start single snapshot: cumulative used/cost (cycle_ratio) is withheld to avoid cross-device distortion
   const pCold = makePools(3.2, 2.4);
   tracker.updatePools({
     endpointId: 'local',
@@ -2067,14 +2081,8 @@ test('quota-reservation: 3-tier hybrid estimator unlocks cycle_ratio & anchor_sl
   const coldPool = pCold.get('Claude & GPT');
   assert.equal(coldPool.reservedPct, 0);
   assert.equal(coldPool.weeklyReservedPct, 0);
-  assert.equal(coldPool.rateEstimate?.source5h, 'cycle_ratio');
-  assert.equal(coldPool.rateEstimate?.sourceWeekly, 'cycle_ratio');
-  assert.equal(coldPool.rateEstimate?.isPreliminary5h, true);
-  assert.equal(coldPool.rateEstimate?.isPreliminaryWeekly, true);
-  assert.equal(coldPool.rateEstimate?.eqFull5hUsd, 50);
-  assert.equal(coldPool.rateEstimate?.eqFullWeeklyUsd, 50);
-  assert.equal(coldPool.rateEstimate?.eqFull5hTokens, 12_500_000);
-  assert.equal(coldPool.rateEstimate?.eqFullWeeklyTokens, 12_500_000);
+  assert.equal(coldPool.rateEstimate?.eqFull5hUsd ?? null, null);
+  assert.equal(coldPool.rateEstimate?.eqFullWeeklyUsd ?? null, null);
 
   // 2. Mid-cycle / shared-account Tier 2 (anchor_slope + Theil-Sen):
   // Baseline starts at 28% weekly with $0 local cost -> hasExternalUsage = true, Tier 3 blocked
@@ -2559,9 +2567,9 @@ test('quota-reservation: batches multi-pool persistence and isolates slope/calib
     });
     const estStep = p2.get('Claude & GPT').rateEstimate;
     assert.equal(
-      estStep?.isPreliminaryWeekly,
-      true,
-      `step ${step} (< 3 clean steps) stays preliminary despite cold-start seed`
+      estStep?.eqFullWeeklyUsd ?? null,
+      null,
+      `step ${step} (< 3 clean steps) withholds capacity estimate without cold-start cycle_ratio`
     );
   }
   ts += 20_000;
@@ -2865,4 +2873,250 @@ test('quota-reservation: suppresses post-refund idle replica ping-pong and self-
     'genuine shared pool with 17% unexplained burn retains externalUsage detection'
   );
   assert.equal(pShared.get('Gemini').rateEstimate?.externalUsage?.usedWeeklyPct, 0.6);
+});
+
+test('quota-reservation: suppresses inverted weekly < 5h full-pool estimate caused by pre-existing weekly usage and heals persisted cold-start rate', () => {
+  const T0 = Date.parse('2026-11-30T10:00:00Z');
+  const RESET_5H = T0 + 3 * 3600_000;
+  const RESET_WK = T0 + 4 * 24 * 3600_000;
+
+  const mkPools = (u5h, uWk) =>
+    new Map([
+      [
+        'Gemini',
+        {
+          poolKey: 'Gemini',
+          poolLabel: 'Gemini',
+          family: 'Gemini',
+          has5h: true,
+          hasWeekly: true,
+          usedPct: u5h,
+          remainingPct: 100 - u5h,
+          resetTime: new Date(RESET_5H).toISOString(),
+          weeklyUsedPct: uWk,
+          weeklyRemainingPct: 100 - uWk,
+          weeklyResetTime: new Date(RESET_WK).toISOString(),
+        },
+      ],
+    ]);
+
+  // 1. Fresh cold-start where weekly already has untracked prior usage (21.68% vs $3.10 -> $14.3 < 5h $25.5):
+  // pure incremental mode withholds both 5h and weekly estimates until real local deltas arrive
+  const fresh = createQuotaReservationTracker();
+  const p1 = mkPools(6.6365, 21.6805);
+  fresh.updatePools({
+    endpointId: 'local',
+    accountScope: 'user@example.com',
+    quotaPoolsMap: p1,
+    poolCycleStats: new Map([
+      [
+        'Gemini',
+        {
+          cycle5h: { costUsd: 1.692, calls: 66, tokens: 6_500_000, unpricedCalls: 0 },
+          cycleWeekly: { costUsd: 3.1045, calls: 86, tokens: 12_000_000, unpricedCalls: 0 },
+          pricedTokens5h: 6_500_000,
+          pricedTokensWeekly: 12_000_000,
+          exactCost5hUsd: 1.692,
+          exactCostWeeklyUsd: 3.1045,
+        },
+      ],
+    ]),
+    quotaFetchedAtMs: T0,
+    nowMs: T0,
+  });
+
+  const est1 = p1.get('Gemini').rateEstimate;
+  assert.equal(est1?.eqFull5hUsd ?? null, null, 'cold-start single snapshot must not fabricate 5h full pool');
+  assert.equal(est1?.eqFullWeeklyUsd ?? null, null, 'cold-start single snapshot must not fabricate weekly full pool');
+  assert.equal(est1?.externalUsage?.activeRecently ?? false, false);
+
+  // Feed 180s-interval incremental steps (+0.60% 5h, +0.40% weekly per +$0.50 => $83.3 5h, $125 weekly),
+  // plus a temporary +1.5% reservation spike that refunds before calibration completes
+  let fc5 = 1.692;
+  let fcW = 3.1045;
+  let fu5 = 6.6365;
+  let fuW = 21.6805;
+  let fCalls5 = 66;
+  let fCallsW = 86;
+  let freshPools = p1;
+  // Step 1: normal +$0.50 -> +0.60% 5h, +0.40% weekly
+  fc5 += 0.5; fcW += 0.5; fu5 += 0.6; fuW += 0.4; fCalls5 += 2; fCallsW += 2;
+  fresh.updatePools({
+    endpointId: 'local',
+    accountScope: 'user@example.com',
+    quotaPoolsMap: mkPools(fu5, fuW),
+    poolCycleStats: new Map([
+      ['Gemini', {
+        cycle5h: { costUsd: fc5, calls: fCalls5, tokens: 7_500_000, unpricedCalls: 0 },
+        cycleWeekly: { costUsd: fcW, calls: fCallsW, tokens: 13_000_000, unpricedCalls: 0 },
+        pricedTokens5h: 7_500_000,
+        pricedTokensWeekly: 13_000_000,
+        exactCost5hUsd: fc5,
+        exactCostWeeklyUsd: fcW,
+      }],
+    ]),
+    quotaFetchedAtMs: T0 + 180_000,
+    nowMs: T0 + 180_000,
+  });
+  // Step 2: temporary +1.5% reservation spike with $0.10 spend, then server refunds after idle window
+  const spikeAtMs = T0 + 360_000;
+  fresh.updatePools({
+    endpointId: 'local',
+    accountScope: 'user@example.com',
+    quotaPoolsMap: mkPools(fu5 + 1.5, fuW + 1.5),
+    poolCycleStats: new Map([
+      ['Gemini', {
+        cycle5h: { costUsd: fc5 + 0.1, calls: fCalls5 + 1, tokens: 7_700_000, unpricedCalls: 0 },
+        cycleWeekly: { costUsd: fcW + 0.1, calls: fCallsW + 1, tokens: 13_200_000, unpricedCalls: 0 },
+        pricedTokens5h: 7_700_000,
+        pricedTokensWeekly: 13_200_000,
+        exactCost5hUsd: fc5 + 0.1,
+        exactCostWeeklyUsd: fcW + 0.1,
+        recent10m: { lastActivityMs: spikeAtMs, activeSessionCount: 1, costUsd: 0.1 },
+      }],
+    ]),
+    runningPoolKeys: new Set(['Gemini']),
+    quotaFetchedAtMs: spikeAtMs,
+    nowMs: spikeAtMs,
+  });
+  fc5 += 0.1; fcW += 0.1; fCalls5 += 1; fCallsW += 1;
+  const refundAtMs = spikeAtMs + 6 * 60 * 1000;
+  fresh.updatePools({
+    endpointId: 'local',
+    accountScope: 'user@example.com',
+    quotaPoolsMap: mkPools(fu5, fuW),
+    poolCycleStats: new Map([
+      ['Gemini', {
+        cycle5h: { costUsd: fc5, calls: fCalls5, tokens: 7_700_000, unpricedCalls: 0 },
+        cycleWeekly: { costUsd: fcW, calls: fCallsW, tokens: 13_200_000, unpricedCalls: 0 },
+        pricedTokens5h: 7_700_000,
+        pricedTokensWeekly: 13_200_000,
+        exactCost5hUsd: fc5,
+        exactCostWeeklyUsd: fcW,
+        recent10m: { lastActivityMs: spikeAtMs, activeSessionCount: 0, costUsd: 0 },
+      }],
+    ]),
+    quotaFetchedAtMs: refundAtMs,
+    nowMs: refundAtMs,
+  });
+  // Real spend across next 4 180s steps (+0.60% 5h, +0.40% weekly per $0.50 -> unlocks anchor_slope cleanly)
+  for (let s = 1; s <= 4; s += 1) {
+    fc5 += 0.5; fcW += 0.5; fu5 += 0.6; fuW += 0.4; fCalls5 += 2; fCallsW += 2;
+    freshPools = mkPools(fu5, fuW);
+    fresh.updatePools({
+      endpointId: 'local',
+      accountScope: 'user@example.com',
+      quotaPoolsMap: freshPools,
+      poolCycleStats: new Map([
+        ['Gemini', {
+          cycle5h: { costUsd: fc5, calls: fCalls5, tokens: 7_700_000 + s * 1_000_000, unpricedCalls: 0 },
+          cycleWeekly: { costUsd: fcW, calls: fCallsW, tokens: 13_200_000 + s * 1_000_000, unpricedCalls: 0 },
+          pricedTokens5h: 7_700_000 + s * 1_000_000,
+          pricedTokensWeekly: 13_200_000 + s * 1_000_000,
+          exactCost5hUsd: fc5,
+          exactCostWeeklyUsd: fcW,
+          recent10m: { lastActivityMs: refundAtMs + s * 180_000, activeSessionCount: 1, costUsd: 0.5 },
+        }],
+      ]),
+      quotaFetchedAtMs: refundAtMs + s * 180_000,
+      nowMs: refundAtMs + s * 180_000,
+    });
+  }
+  const freshEst = freshPools.get('Gemini').rateEstimate;
+  assert.ok(freshEst?.eqFull5hUsd >= 70 && freshEst?.eqFull5hUsd <= 100, `5h capacity unaffected by reservation/weekend offset: ${freshEst?.eqFull5hUsd}`);
+  assert.ok(freshEst?.eqFullWeeklyUsd >= 100, `weekly capacity unaffected by 21.68% weekend offset: ${freshEst?.eqFullWeeklyUsd}`);
+
+  // 2. Legacy persisted state with polluted cold-start rate (rateSamples: 1, ratePctPerUsd: 6.9836)
+  // heals immediately and later unlocks accurate weekly capacity once 3 marginal steps arrive
+  const persisted = {
+    schemaVersion: 2,
+    buckets: {
+      'local::user@example.com::Gemini::5h': {
+        resetTimeMs: RESET_5H,
+        lastQuotaTs: T0,
+        lastOfficialUsedPct: 6.6365,
+        lastCycleCostUsd: 1.692,
+        lastCycleCalls: 66,
+        lastPricedTokens: 6_500_000,
+        ratePctPerUsd: 3.9223,
+        rateSamples: 1,
+        rateWindow: [],
+      },
+      'local::user@example.com::Gemini::weekly': {
+        resetTimeMs: RESET_WK,
+        lastQuotaTs: T0,
+        lastOfficialUsedPct: 21.6805,
+        lastCycleCostUsd: 3.1045,
+        lastCycleCalls: 86,
+        lastPricedTokens: 12_000_000,
+        ratePctPerUsd: 6.9836,
+        rateSamples: 1,
+        rateWindow: [],
+      },
+    },
+    events: [],
+  };
+
+  const healed = createQuotaReservationTracker({ loadState: () => persisted });
+  const p2 = mkPools(6.6365, 21.6805);
+  healed.updatePools({
+    endpointId: 'local',
+    accountScope: 'user@example.com',
+    quotaPoolsMap: p2,
+    poolCycleStats: new Map([
+      [
+        'Gemini',
+        {
+          cycle5h: { costUsd: 1.692, calls: 66, tokens: 6_500_000, unpricedCalls: 0 },
+          cycleWeekly: { costUsd: 3.1045, calls: 86, tokens: 12_000_000, unpricedCalls: 0 },
+          pricedTokens5h: 6_500_000,
+          pricedTokensWeekly: 12_000_000,
+          exactCost5hUsd: 1.692,
+          exactCostWeeklyUsd: 3.1045,
+        },
+      ],
+    ]),
+    quotaFetchedAtMs: T0,
+    nowMs: T0 + 10_000,
+  });
+  assert.equal(p2.get('Gemini').rateEstimate?.eqFull5hUsd ?? null, null);
+  assert.equal(p2.get('Gemini').rateEstimate?.eqFullWeeklyUsd ?? null, null);
+
+  // Feed 3 clean marginal steps (each +$0.20 => +0.78% 5h, +0.20% weekly => 1%/$ weekly = $100 full)
+  let c5 = 1.692;
+  let cW = 3.1045;
+  let u5 = 6.6365;
+  let uW = 21.6805;
+  let lastPools = p2;
+  for (let i = 1; i <= 3; i += 1) {
+    c5 += 0.2;
+    cW += 0.2;
+    u5 += 0.784;
+    uW += 0.2;
+    lastPools = mkPools(u5, uW);
+    healed.updatePools({
+      endpointId: 'local',
+      accountScope: 'user@example.com',
+      quotaPoolsMap: lastPools,
+      poolCycleStats: new Map([
+        [
+          'Gemini',
+          {
+            cycle5h: { costUsd: c5, calls: 66 + i, tokens: 6_500_000 + i * 500_000, unpricedCalls: 0 },
+            cycleWeekly: { costUsd: cW, calls: 86 + i, tokens: 12_000_000 + i * 500_000, unpricedCalls: 0 },
+            pricedTokens5h: 6_500_000 + i * 500_000,
+            pricedTokensWeekly: 12_000_000 + i * 500_000,
+            exactCost5hUsd: c5,
+            exactCostWeeklyUsd: cW,
+          },
+        ],
+      ]),
+      quotaFetchedAtMs: T0 + i * 20_000,
+      nowMs: T0 + i * 20_000,
+    });
+  }
+
+  const finalEst = lastPools.get('Gemini').rateEstimate;
+  assert.equal(finalEst.sourceWeekly, 'calibrated');
+  assert.equal(finalEst.eqFullWeeklyUsd, 100);
 });

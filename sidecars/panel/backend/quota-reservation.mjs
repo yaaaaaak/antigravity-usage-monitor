@@ -65,7 +65,8 @@ const QR_MAX_SLOPE_SAMPLES = 24;
 const QR_SLOPE_MIN_DELTA_PCT = 0.25;
 const QR_SLOPE_MIN_DELTA_COST_USD = 0.15;
 const QR_SLOPE_UNLOCK_5H_PCT = 2.5;
-const QR_SLOPE_UNLOCK_WK_PCT = 1.5;
+const QR_SLOPE_UNLOCK_WK_PCT = 0.6;
+const QR_SLOPE_UNLOCK_WK_MIN_COST_USD = 0.4;
 const QR_SLOPE_UNLOCK_MIN_CALLS = 5;
 const QR_COLD_RATIO_5H_PCT = 3.0;
 const QR_COLD_RATIO_WK_PCT = 2.0;
@@ -76,6 +77,7 @@ const QR_COLD_RATIO_5H_MIN_COST_USD = 0.15;
 const QR_COLD_RATIO_WK_MIN_COST_USD = 0.25;
 const QR_DENSITY_MIN_TOKENS = 10_000;
 const QR_DENSITY_MIN_COST_USD = 0.05;
+const QR_WEEKLY_EXCEED_5H_RATE_TOLERANCE = 1.05;
 const QR_MAX_EVENT_LOG = 500;
 const QR_PERSIST_MIN_INTERVAL_MS = 5000;
 const QR_STATE_SCHEMA_VERSION = 2;
@@ -203,6 +205,13 @@ function qrComputeNetLocalUsedPct(st, officialUsedPct) {
   return Math.max(0, safeOfficial - leaseSum - extPct);
 }
 
+function qrComputeSlopeUsedPct(st, officialUsedPct) {
+  const safeOfficial = qrClamp(Number(officialUsedPct) || 0, 0, 100);
+  if (!st || typeof st !== 'object') return safeOfficial;
+  const extPct = Math.max(0, Number(st.externalUsedPct) || 0);
+  return Math.max(0, safeOfficial - extPct);
+}
+
 function qrSanitizeModelDensities(raw, { preserveRate = true } = {}) {
   const out = {};
   if (!preserveRate || !raw || typeof raw !== 'object') return out;
@@ -239,13 +248,24 @@ function qrUpdateSlopeSamples(st, netUsedPct, safeCost, safeCalls, safeUnpriced 
   }
   const last = arr[arr.length - 1];
   const lastUnp = Math.max(0, Math.floor(Number(last.unp) || 0));
-  if (u < last.u - 0.15 || c < last.c - 1e-4 || calls < last.n || unp !== lastUnp) {
+  if (c < last.c - 1e-4 || calls < last.n || unp !== lastUnp) {
     st.slopeSamples = [{ u: +u.toFixed(4), c: +c.toFixed(6), n: calls, ...(unp > 0 ? { unp } : {}) }];
     return;
   }
-  const du = u - last.u;
-  const dc = c - last.c;
-  const dn = calls - last.n;
+  if (u < last.u - 0.04) {
+    // 官方回落/退租后仅剔除高于当前水位的虚高尾部采样，保留回落前干净锚点
+    while (arr.length > 0 && arr[arr.length - 1].u > u + 0.04) {
+      arr.pop();
+    }
+    if (arr.length === 0) {
+      arr.push({ u: +u.toFixed(4), c: +c.toFixed(6), n: calls, ...(unp > 0 ? { unp } : {}) });
+      return;
+    }
+  }
+  const tail = arr[arr.length - 1];
+  const du = u - tail.u;
+  const dc = c - tail.c;
+  const dn = calls - tail.n;
   if (
     dn > 0 &&
     ((du >= QR_SLOPE_MIN_DELTA_PCT && dc >= 0.02) ||
@@ -366,14 +386,22 @@ function qrResolveEffectiveRate(state, officialUsedPct, cycleCostUsd) {
   if (state.ratePctPerUsd !== null && Number.isFinite(state.ratePctPerUsd)) {
     return state.ratePctPerUsd;
   }
+  const baseCost =
+    Number(state.lastCycleCostUsd) >= 0.5 && Number(state.lastOfficialUsedPct) >= 0.3
+      ? Number(state.lastCycleCostUsd)
+      : cycleCostUsd;
+  const baseUsed =
+    Number(state.lastCycleCostUsd) >= 0.5 && Number(state.lastOfficialUsedPct) >= 0.3
+      ? Number(state.lastOfficialUsedPct)
+      : officialUsedPct;
   // 一旦检测到同池存在家庭组 / 其他设备外部消耗或未计价调用，禁止用累计总占比 / 本机花费做冷启动反推
   if (
     !state.hasExternalUsage &&
     (state.lastUnpricedCalls || 0) === 0 &&
-    cycleCostUsd >= 0.5 &&
-    officialUsedPct >= 0.3
+    baseCost >= 0.5 &&
+    baseUsed >= 0.3
   ) {
-    return qrClampRate(officialUsedPct / cycleCostUsd);
+    return qrClampRate(baseUsed / baseCost);
   }
   return null;
 }
@@ -605,38 +633,19 @@ function qrResolveBucketDisplayRate(st, win) {
     const spanCost = last.c - first.c;
     const spanCalls = last.n - first.n;
     const minSpanPct = win === '5h' ? QR_SLOPE_UNLOCK_5H_PCT : QR_SLOPE_UNLOCK_WK_PCT;
+    const minSpanCost =
+      win === 'weekly' ? QR_SLOPE_UNLOCK_WK_MIN_COST_USD : QR_SLOPE_MIN_DELTA_COST_USD;
     if (
       spanPct >= minSpanPct &&
-      spanCost >= QR_SLOPE_MIN_DELTA_COST_USD &&
+      spanCost >= minSpanCost &&
       spanCalls >= QR_SLOPE_UNLOCK_MIN_CALLS
     ) {
       tier2Rate = qrComputeTheilSenSlope(slopePts);
     }
   }
 
-  let tier3Rate = null;
-  if (!st.hasExternalUsage && (st.lastUnpricedCalls || 0) === 0 && st.lastOfficialUsedPct !== null) {
-    const out = qrFormatOutput(st, st.lastOfficialUsedPct);
-    const netUsedPct = Math.max(
-      0,
-      st.lastOfficialUsedPct - out.reservedPct - (Number(st.externalUsedPct) || 0)
-    );
-    const calls = Math.max(0, Number(st.lastCycleCalls) || 0);
-    const cost = Math.max(0, Number(st.lastCycleCostUsd) || 0);
-    const minCost = win === '5h' ? QR_COLD_RATIO_5H_MIN_COST_USD : QR_COLD_RATIO_WK_MIN_COST_USD;
-    const minPct = win === '5h' ? QR_COLD_RATIO_5H_PCT : QR_COLD_RATIO_WK_PCT;
-    const unlocked =
-      cost >= minCost &&
-      ((netUsedPct >= minPct && calls >= QR_COLD_RATIO_MIN_CALLS) ||
-        (netUsedPct >= QR_COLD_RATIO_SOLO_PCT && calls >= QR_COLD_RATIO_SOLO_MIN_CALLS));
-    if (unlocked) {
-      tier3Rate = qrClampRate(netUsedPct / cost);
-    }
-  }
-
-  const prelimRate = tier2Rate ?? tier3Rate;
+  const prelimRate = tier2Rate;
   if (prelimRate === null) return null;
-  const prelimSource = tier2Rate !== null ? 'anchor_slope' : 'cycle_ratio';
   if (cleanWin.length > 0) {
     const cleanMed = qrComputeMedian(cleanWin);
     if (cleanMed !== null) {
@@ -645,7 +654,7 @@ function qrResolveBucketDisplayRate(st, win) {
       if (blended !== null) {
         return {
           rate: blended,
-          source: prelimSource,
+          source: 'anchor_slope',
           isPreliminary: true,
           samples: cleanWin.length,
         };
@@ -654,7 +663,7 @@ function qrResolveBucketDisplayRate(st, win) {
   }
   return {
     rate: prelimRate,
-    source: prelimSource,
+    source: 'anchor_slope',
     isPreliminary: true,
     samples: 0,
   };
@@ -1187,6 +1196,7 @@ export function createQuotaReservationTracker({ loadState = null, saveState = nu
     hasRunningLocalSession = false,
     forceExternalJump = false,
     peerLastExternalUsageAtMs = 0,
+    peer5hRatePctPerUsd = null,
     nowMs = Date.now(),
   }) {
     if (officialUsedPct === null || !Number.isFinite(officialUsedPct)) {
@@ -1208,6 +1218,19 @@ export function createQuotaReservationTracker({ loadState = null, saveState = nu
     const logPool = poolKey || parsedParts[2] || '';
     const logWin = win || parsedParts[3] || '';
     const st = getOrCreateBucket(bucketKey);
+    const safePeer5hRate =
+      logWin === 'weekly' && Number.isFinite(Number(peer5hRatePctPerUsd)) && Number(peer5hRatePctPerUsd) > 0
+        ? Number(peer5hRatePctPerUsd)
+        : null;
+    if (
+      st.rateSamples <= 1 &&
+      (!Array.isArray(st.rateWindow) || st.rateWindow.length === 0) &&
+      st.ratePctPerUsd !== null
+    ) {
+      // 清理早期冷启动累计比值种子，避免未校准的 used/cost 污染后续增量费率与有效费率判定
+      st.ratePctPerUsd = null;
+      st.rateSamples = 0;
+    }
 
     const recordLog = (event, fields = {}) => {
       appendEventLog(
@@ -1294,7 +1317,7 @@ export function createQuotaReservationTracker({ loadState = null, saveState = nu
       return out;
     }
 
-    // 2. 首次观测：建立基线并按当前周期已有消耗做冷启动费率估计（检测到外部消耗或未计价调用时跳过累计比值反推）
+    // 2. 首次观测：建立增量基线（不以累计 used/cost 反推费率，避免跨设备或历史消费底数污染估算）
     if (st.lastOfficialUsedPct === null) {
       st.resetTimeMs = safeResetMs;
       st.lastQuotaTs = safeFetchTs;
@@ -1309,14 +1332,6 @@ export function createQuotaReservationTracker({ loadState = null, saveState = nu
         safeCost < QR_EXTERNAL_BASELINE_MAX_LOCAL_COST_USD
       ) {
         st.hasExternalUsage = true;
-      } else if (
-        !st.hasExternalUsage &&
-        safeUnpriced === 0 &&
-        safeCost >= 0.5 &&
-        safeUsed >= 0.3
-      ) {
-        st.ratePctPerUsd = qrClampRate(safeUsed / safeCost);
-        st.rateSamples = 1;
       }
       qrRefreshBucketDensities(st, safeCost, safePricedTokens, safeModelCosts, safeModelTokens);
       qrUpdateSlopeSamples(
@@ -1705,6 +1720,10 @@ export function createQuotaReservationTracker({ loadState = null, saveState = nu
 
         const outsideBounceCooldown =
           st.lastBounceAtMs === 0 || nowMs - st.lastBounceAtMs >= QR_RATE_BOUNCE_COOLDOWN_MS;
+        const canAcceptLongCacheSample =
+          rate !== null &&
+          Math.abs(excessPct) < QR_MIN_JUMP_EXCESS_PCT &&
+          rawDeltaCost >= 0.15;
         if (
           !rejectedLease &&
           st.activeLeases.length === 0 &&
@@ -1713,9 +1732,9 @@ export function createQuotaReservationTracker({ loadState = null, saveState = nu
           rawDeltaCost >= 0.04 &&
           deltaUnpriced === 0 &&
           deltaOfficial > 0.005 &&
-          deltaOfficial < QR_MIN_JUMP_EXCESS_PCT
+          (deltaOfficial < QR_MIN_JUMP_EXCESS_PCT || canAcceptLongCacheSample)
         ) {
-          // 纯净未租约且无近期副本抖动的单步消耗：进入滚动中位数费率校准池；纯单模型步同步校准该模型费率
+          // 纯净未租约且无近期副本抖动的增量消耗：进入滚动中位数费率校准池；纯单模型步同步校准该模型费率
           qrRecordRateSample(st, deltaOfficial / rawDeltaCost);
           if (isPureSingleModelStep) {
             const mr = qrGetOrCreateModelRate(st, dominantModelKey, nowMs);
@@ -1820,11 +1839,16 @@ export function createQuotaReservationTracker({ loadState = null, saveState = nu
       safeModelCosts,
       nowMs
     );
-    const netLocalUsed = qrComputeNetLocalUsedPct(st, safeUsed);
-    if (prunedExpiredLeases) {
-      qrResetSlopeAnchor(st, netLocalUsed, safeCost, safeCalls, safeUnpriced);
+    const slopeUsed = qrComputeSlopeUsedPct(st, safeUsed);
+    const isImplausibleUncalibratedJump =
+      rate === null &&
+      eventKind === 'normal' &&
+      deltaOfficial >= 1.0 &&
+      (effectiveDeltaCost <= 0 || deltaOfficial / effectiveDeltaCost > 25);
+    if (prunedExpiredLeases || isImplausibleUncalibratedJump) {
+      qrResetSlopeAnchor(st, slopeUsed, safeCost, safeCalls, safeUnpriced);
     } else {
-      qrUpdateSlopeSamples(st, netLocalUsed, safeCost, safeCalls, safeUnpriced);
+      qrUpdateSlopeSamples(st, slopeUsed, safeCost, safeCalls, safeUnpriced);
     }
 
     const out = qrFormatOutput(st, safeUsed);
@@ -1949,10 +1973,13 @@ export function createQuotaReservationTracker({ loadState = null, saveState = nu
               })
             : { reservedPct: 0, reservedLeaseCount: 0, reservedExpiresAtMs: null };
 
+        const bucket5h = buckets.get(key5h) || null;
         const updated5hExtTs = Math.max(
           peerExtTsWk,
-          Number(buckets.get(key5h)?.lastExternalUsageAtMs) || 0
+          Number(bucket5h?.lastExternalUsageAtMs) || 0
         );
+        const peer5hRatePctPerUsd =
+          qrResolveBucketDisplayRate(bucket5h, '5h')?.rate ?? bucket5h?.ratePctPerUsd ?? null;
 
         const resWk =
           usedWkExact !== null
@@ -1975,6 +2002,7 @@ export function createQuotaReservationTracker({ loadState = null, saveState = nu
                 hasRunningLocalSession,
                 forceExternalJump: isProportionalExternal,
                 peerLastExternalUsageAtMs: updated5hExtTs,
+                peer5hRatePctPerUsd,
                 nowMs,
               })
             : { reservedPct: 0, reservedLeaseCount: 0, reservedExpiresAtMs: null };
