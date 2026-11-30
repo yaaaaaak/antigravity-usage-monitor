@@ -417,6 +417,52 @@ test('BUG-04 & BUG-10: failed RUNNING trajectory fetch enters cooldown instead o
   assert.equal(h.state.calls.filter((c) => c.method === 'RetrieveUserQuotaSummary').length, 2);
 });
 
+test('Quota cache TTL is 180s and RetrieveUserQuotaSummary forwards forceRefresh without forced upstream refresh on background polls', async () => {
+  let fakeNow = Date.now();
+  const h = backendHarness({
+    clock: () => fakeNow,
+    quotaSummary: {
+      groups: [
+        {
+          displayName: 'Gemini',
+          buckets: [
+            {
+              bucketId: 'gemini-5h',
+              window: '5h',
+              remainingFraction: 0.9,
+              resetTime: new Date(fakeNow + 3600_000).toISOString(),
+            },
+          ],
+        },
+      ],
+    },
+  });
+
+  await h.buildTelemetryPayloadInternal('', false);
+  let quotaCalls = h.state.calls.filter((c) => c.method === 'RetrieveUserQuotaSummary');
+  assert.equal(quotaCalls.length, 1);
+  assert.deepEqual(quotaCalls[0].body, { forceRefresh: false });
+
+  // Within 180s (at +179s), background polls must reuse cached official quota
+  fakeNow += 179_000;
+  await h.buildTelemetryPayloadInternal('', false);
+  quotaCalls = h.state.calls.filter((c) => c.method === 'RetrieveUserQuotaSummary');
+  assert.equal(quotaCalls.length, 1);
+
+  // After 180s (+1s more -> 180s elapsed), background poll refreshes without forceRefresh
+  fakeNow += 1_000;
+  await h.buildTelemetryPayloadInternal('', false);
+  quotaCalls = h.state.calls.filter((c) => c.method === 'RetrieveUserQuotaSummary');
+  assert.equal(quotaCalls.length, 2);
+  assert.deepEqual(quotaCalls[1].body, { forceRefresh: false });
+
+  // Manual refresh bypasses 180s cache and passes forceRefresh: true
+  await h.buildTelemetryPayloadInternal('', true);
+  quotaCalls = h.state.calls.filter((c) => c.method === 'RetrieveUserQuotaSummary');
+  assert.equal(quotaCalls.length, 3);
+  assert.deepEqual(quotaCalls[2].body, { forceRefresh: true });
+});
+
 test('BUG-09, BUG-14 & BUG-15: SemVer 2.0 prerelease/build ordering, future-only exhausted quota inference, and <6h dual-bucket classification', async () => {
   const h = backendHarness({
     quotaSummary: {
