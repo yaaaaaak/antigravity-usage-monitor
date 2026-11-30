@@ -22,7 +22,7 @@ export const QR_LEASE_TTL_MS = 45 * 60 * 1000;
 export const QR_LEASE_GRACE_MS = 15 * 60 * 1000;
 export const QR_LEASE_IDLE_EXPIRY_MS = QR_LEASE_TTL_MS + QR_LEASE_GRACE_MS;
 export const QR_LEASE_MAX_AGE_MS = 90 * 60 * 1000;
-export const QR_PENDING_COST_TTL_MS = 4 * 60 * 1000;
+export const QR_PENDING_COST_TTL_MS = 12 * 60 * 1000;
 export const QR_CONSUME_LAG_GRACE_MS = 25 * 1000;
 export const QR_CYCLE_RESET_SHIFT_MS = 30 * 60 * 1000;
 export const QR_MIN_JUMP_EXCESS_PCT = 0.35;
@@ -54,6 +54,8 @@ export const QR_CO_MOVE_MIN_WK_EXCESS_PCT = 0.1;
 export const QR_CO_MOVE_MIN_RATE_RATIO = 1.8;
 export const QR_CO_MOVE_MIN_USD_RATIO = 0.65;
 export const QR_CO_MOVE_MAX_USD_RATIO = 1.55;
+export const QR_UNCALIBRATED_MODEL_MAX_MULT = 6.0;
+export const QR_MAX_PLAUSIBLE_MODEL_RATE_PCT_PER_USD = 25;
 export const QR_UNCONFIRMED_NORMAL_STEPS_EVICT = 3;
 export const QR_UNCONFIRMED_NORMAL_PCT_EVICT = 0.25;
 export const QR_UNCONFIRMED_RATIO_FLOOR = 0.72;
@@ -599,7 +601,7 @@ function qrEstimateModelWeightedPct(st, deltaModelCosts, totalDeltaCostUsd, fall
     if (!Number.isFinite(costDelta) || costDelta <= 0) continue;
     attributedCost += costDelta;
     const mr = modelRates[mKey];
-    if (mr && mr.rateSamples >= 2 && Number.isFinite(mr.ratePctPerUsd) && mr.ratePctPerUsd > 0) {
+    if (mr && mr.rateSamples >= 1 && Number.isFinite(mr.ratePctPerUsd) && mr.ratePctPerUsd > 0) {
       weightedPct += costDelta * mr.ratePctPerUsd;
       usedPerModel = true;
     } else {
@@ -686,16 +688,40 @@ function qrBuildPoolRateEstimate(st5h, stWk, nowMs = Date.now()) {
     ...Object.keys(st5h?.modelRates || {}),
     ...Object.keys(stWk?.modelRates || {}),
   ]);
+  const hasCalibratedModel = Array.from(modelKeys).some((m) => {
+    const c5 = st5h?.modelRates?.[m];
+    const cw = stWk?.modelRates?.[m];
+    return Boolean(
+      (c5 && c5.rateSamples >= QR_MODEL_RATE_MIN_UI_SAMPLES && Number.isFinite(c5.ratePctPerUsd)) ||
+        (cw && cw.rateSamples >= QR_MODEL_RATE_MIN_UI_SAMPLES && Number.isFinite(cw.ratePctPerUsd))
+    );
+  });
   const models = [];
   for (const model of modelKeys) {
     const m5 = st5h?.modelRates?.[model] || null;
     const mw = stWk?.modelRates?.[model] || null;
-    const rawR5 =
+    const cal5 = Boolean(
       m5 && m5.rateSamples >= QR_MODEL_RATE_MIN_UI_SAMPLES && Number.isFinite(m5.ratePctPerUsd)
+    );
+    const calWk = Boolean(
+      mw && mw.rateSamples >= QR_MODEL_RATE_MIN_UI_SAMPLES && Number.isFinite(mw.ratePctPerUsd)
+    );
+    const modelCycleCost = Math.max(
+      Number(st5h?.lastModelCostsUsd?.[model]) || 0,
+      Number(stWk?.lastModelCostsUsd?.[model]) || 0
+    );
+    const canShowPrelimWindow = Boolean(
+      (hasCalibratedModel && modelCycleCost >= 0.2) || cal5 || calWk
+    );
+    const isModelPrelim = Boolean(!cal5 && !calWk && canShowPrelimWindow);
+    const rawR5 = cal5
+      ? m5.ratePctPerUsd
+      : canShowPrelimWindow && m5 && m5.rateSamples >= 1 && Number.isFinite(m5.ratePctPerUsd)
         ? m5.ratePctPerUsd
         : null;
-    const rawRw =
-      mw && mw.rateSamples >= QR_MODEL_RATE_MIN_UI_SAMPLES && Number.isFinite(mw.ratePctPerUsd)
+    const rawRw = calWk
+      ? mw.ratePctPerUsd
+      : canShowPrelimWindow && mw && mw.rateSamples >= 1 && Number.isFinite(mw.ratePctPerUsd)
         ? mw.ratePctPerUsd
         : null;
     if (rawR5 === null && rawRw === null) continue;
@@ -715,6 +741,7 @@ function qrBuildPoolRateEstimate(st5h, stWk, nowMs = Date.now()) {
       eqFullWeeklyUsd: rawEqWkUsd ? +rawEqWkUsd.toFixed(1) : null,
       ...(eq5hTok !== null ? { eqFull5hTokens: eq5hTok } : {}),
       ...(eqWkTok !== null ? { eqFullWeeklyTokens: eqWkTok } : {}),
+      ...(isModelPrelim ? { isPreliminary: true, source: 'prelim_cycle' } : {}),
       multiplier: null,
       samples: Math.max(m5?.rateSamples || 0, mw?.rateSamples || 0),
       _rawR5: rawR5,
@@ -800,11 +827,58 @@ function qrBuildPoolRateEstimate(st5h, stWk, nowMs = Date.now()) {
   };
 }
 
-function qrComputeBucketDeltaPreview(st, { officialUsedPct, resetTimeMs, quotaFetchedAtMs, cycleCostUsd, modelCostsUsd, nowMs }) {
+function qrExtractDominantSingleModelDelta(
+  deltaModelCosts,
+  totalCostUsd,
+  hasValidPrevModelBaseline
+) {
+  let totalModelDeltaUsd = 0;
+  let dominantModelKey = '';
+  let dominantModelDeltaUsd = 0;
+  if (hasValidPrevModelBaseline && deltaModelCosts && typeof deltaModelCosts === 'object') {
+    for (const [mKey, dModel] of Object.entries(deltaModelCosts)) {
+      if (!Number.isFinite(dModel) || dModel <= 1e-6) continue;
+      totalModelDeltaUsd += dModel;
+      if (dModel > dominantModelDeltaUsd) {
+        dominantModelDeltaUsd = dModel;
+        dominantModelKey = mKey;
+      }
+    }
+  }
+  const matchesTotal =
+    totalModelDeltaUsd > 0 && totalModelDeltaUsd <= Math.max(0, totalCostUsd) * 1.15 + 0.01;
+  const isPureSingleModel = Boolean(
+    hasValidPrevModelBaseline &&
+      matchesTotal &&
+      dominantModelKey &&
+      dominantModelDeltaUsd / totalModelDeltaUsd >= QR_MODEL_SINGLE_DOMINANCE_RATIO &&
+      dominantModelDeltaUsd >= 0.04
+  );
+  return {
+    totalModelDeltaUsd,
+    dominantModelKey: isPureSingleModel ? dominantModelKey : '',
+    dominantModelDeltaUsd: isPureSingleModel ? dominantModelDeltaUsd : 0,
+    isPureSingleModel,
+  };
+}
+
+function qrComputeBucketDeltaPreview(
+  st,
+  {
+    officialUsedPct,
+    resetTimeMs,
+    quotaFetchedAtMs,
+    cycleCostUsd,
+    modelCostsUsd,
+    unpricedCalls = 0,
+    nowMs,
+  }
+) {
   if (!st || st.lastOfficialUsedPct === null || st.pendingDrop) return null;
   if (officialUsedPct === null || !Number.isFinite(officialUsedPct)) return null;
   const safeUsed = qrClamp(Number(officialUsedPct), 0, 100);
   const safeCost = Math.max(0, Number(cycleCostUsd) || 0);
+  const safeUnpriced = Math.max(0, Number(unpricedCalls) || 0);
   const safeResetMs = Number(resetTimeMs) > 0 ? Number(resetTimeMs) : 0;
   const safeFetchTs = Number(quotaFetchedAtMs) > 0 ? Number(quotaFetchedAtMs) : nowMs;
   const resetShifted =
@@ -825,6 +899,9 @@ function qrComputeBucketDeltaPreview(st, { officialUsedPct, resetTimeMs, quotaFe
   if (deltaOfficial <= 1e-3) return null;
 
   const rawDeltaCost = Math.max(0, safeCost - st.lastCycleCostUsd);
+  const deltaUnpriced = Math.max(0, safeUnpriced - (st.lastUnpricedCalls || 0));
+  const outsideBounceCooldown =
+    st.lastBounceAtMs === 0 || nowMs - st.lastBounceAtMs >= QR_RATE_BOUNCE_COOLDOWN_MS;
   const safeModelCosts = qrSanitizeModelCosts(modelCostsUsd);
   const prevModelCosts = st.lastModelCostsUsd && typeof st.lastModelCostsUsd === 'object' ? st.lastModelCostsUsd : {};
   const hasValidPrevModelBaseline =
@@ -847,6 +924,11 @@ function qrComputeBucketDeltaPreview(st, { officialUsedPct, resetTimeMs, quotaFe
       }
     }
   }
+  const singleModelInfo = qrExtractDominantSingleModelDelta(
+    effectiveDeltaModelCosts,
+    effectiveDeltaCost,
+    hasValidPrevModelBaseline
+  );
   const expectedDeltaPct = qrEstimateModelWeightedPct(
     st,
     effectiveDeltaModelCosts,
@@ -854,12 +936,84 @@ function qrComputeBucketDeltaPreview(st, { officialUsedPct, resetTimeMs, quotaFe
     rate
   );
   const excessPct = deltaOfficial - expectedDeltaPct;
-  return { rate, deltaOfficial, expectedDeltaPct, excessPct };
+  return {
+    rate,
+    deltaOfficial,
+    expectedDeltaPct,
+    excessPct,
+    effectiveDeltaCost,
+    deltaUnpriced,
+    outsideBounceCooldown,
+    ...singleModelInfo,
+  };
 }
 
-function qrDetectProportionalExternalJump(st5h, stWk, params5h, paramsWk) {
-  const p5 = qrComputeBucketDeltaPreview(st5h, params5h);
-  const pw = qrComputeBucketDeltaPreview(stWk, paramsWk);
+/**
+ * 识别「低倍率模型已校准池中首次切换至未校准高倍率模型」的真实本机消耗：
+ * 当 5h 与周限均为同一纯单模型的活跃消耗、该模型尚未完成单模型采样校准（< 3 样本）、
+ * 单模型费率处于合理倍率上限内（<= 4.5x 池基线且 <= 25%/$），且 5h / 周限总涨幅按池费率严格等比同涨时，
+ * 排除错档租约及外部家庭组消耗误判，直接放行进入单模型费率校准。
+ */
+function qrDetectUncalibratedSingleModelCoMove(st5h, stWk, p5, pw) {
+  if (!p5 || !pw) return false;
+  if (
+    (st5h?.activeLeases?.length || 0) > 0 ||
+    (stWk?.activeLeases?.length || 0) > 0 ||
+    p5.deltaUnpriced > 0 ||
+    pw.deltaUnpriced > 0 ||
+    !p5.outsideBounceCooldown ||
+    !pw.outsideBounceCooldown
+  ) {
+    return false;
+  }
+  if (
+    !p5.isPureSingleModel ||
+    !pw.isPureSingleModel ||
+    !p5.dominantModelKey ||
+    p5.dominantModelKey !== pw.dominantModelKey
+  ) {
+    return false;
+  }
+  const modelKey = p5.dominantModelKey;
+  const mr5 = st5h?.modelRates?.[modelKey];
+  const mrw = stWk?.modelRates?.[modelKey];
+  const uncalibrated5h = !mr5 || (mr5.rateSamples || 0) < QR_MODEL_RATE_MIN_UI_SAMPLES;
+  const uncalibratedWk = !mrw || (mrw.rateSamples || 0) < QR_MODEL_RATE_MIN_UI_SAMPLES;
+  if (!uncalibrated5h && !uncalibratedWk) return false;
+
+  const modelRate5h = p5.deltaOfficial / p5.dominantModelDeltaUsd;
+  const modelRateWk = pw.deltaOfficial / pw.dominantModelDeltaUsd;
+  if (
+    !Number.isFinite(modelRate5h) ||
+    !Number.isFinite(modelRateWk) ||
+    modelRate5h <= 0 ||
+    modelRateWk <= 0 ||
+    modelRate5h > QR_MAX_PLAUSIBLE_MODEL_RATE_PCT_PER_USD ||
+    modelRateWk > QR_MAX_PLAUSIBLE_MODEL_RATE_PCT_PER_USD
+  ) {
+    return false;
+  }
+  if (
+    modelRate5h / p5.rate > QR_UNCALIBRATED_MODEL_MAX_MULT ||
+    modelRateWk / pw.rate > QR_UNCALIBRATED_MODEL_MAX_MULT
+  ) {
+    return false;
+  }
+  if (p5.rate / pw.rate < QR_CO_MOVE_MIN_RATE_RATIO) return false;
+  const totalImpliedUsd5h = p5.deltaOfficial / p5.rate;
+  const totalImpliedUsdWk = pw.deltaOfficial / pw.rate;
+  if (
+    !Number.isFinite(totalImpliedUsd5h) ||
+    !Number.isFinite(totalImpliedUsdWk) ||
+    totalImpliedUsdWk <= 1e-6
+  ) {
+    return false;
+  }
+  const totalUsdRatio = totalImpliedUsd5h / totalImpliedUsdWk;
+  return totalUsdRatio >= QR_CO_MOVE_MIN_USD_RATIO && totalUsdRatio <= QR_CO_MOVE_MAX_USD_RATIO;
+}
+
+function qrDetectProportionalExternalJump(p5, pw) {
   if (!p5 || !pw) return false;
   if (p5.rate / pw.rate < QR_CO_MOVE_MIN_RATE_RATIO) return false;
   if (p5.excessPct < QR_CO_MOVE_MIN_5H_EXCESS_PCT) return false;
@@ -885,9 +1039,14 @@ function qrReconcileExternalUsageBound(st, safeUsed, safeCost, safeModelCosts, n
   const localExpectedPct = isCalibrated
     ? qrEstimateModelWeightedPct(st, safeModelCosts, safeCost, st.ratePctPerUsd)
     : 0;
-  // 本周期累计外部消耗物理上不可能超过（官方累计已用 - 活跃租约 - 已校准本机保守下界）
-  const localConservativeFloor = localExpectedPct * 0.9;
-  const maxExternalBound = Math.max(0, safeUsed - leaseSum - localConservativeFloor);
+  // 本周期累计外部消耗物理上不可能超过（官方累计已用 - 活跃租约 - 已校准本机保守下界）；
+  // 若本机已校准花费已解释 >= 95% 的当前总占用，则不存在可信的未解释外部消耗残留
+  const activeNetUsed = Math.max(0, safeUsed - leaseSum);
+  const localConservativeFloor = localExpectedPct * 0.95;
+  const maxExternalBound =
+    localExpectedPct >= activeNetUsed * 0.95
+      ? 0
+      : Math.max(0, activeNetUsed - localConservativeFloor);
   let mutated = false;
   const curExtPct = Number(st.externalUsedPct) || 0;
   if (curExtPct > maxExternalBound + 1e-3) {
@@ -897,14 +1056,9 @@ function qrReconcileExternalUsageBound(st, safeUsed, safeCost, safeModelCosts, n
       mutated = true;
     }
   }
-  const recentExt =
-    (Number(st.lastExternalUsageAtMs) || 0) > 0 &&
-    nowMs >= st.lastExternalUsageAtMs &&
-    nowMs - st.lastExternalUsageAtMs <= QR_EXTERNAL_ACTIVE_WINDOW_MS;
   if (
     isCalibrated &&
     st.hasExternalUsage &&
-    !recentExt &&
     (Number(st.externalUsedPct) || 0) === 0 &&
     safeUsed >= 0.05 &&
     maxExternalBound < QR_EXTERNAL_MIN_IDLE_DELTA_PCT
@@ -1314,6 +1468,7 @@ export function createQuotaReservationTracker({
     recent10mCostUsd = 0,
     hasRunningLocalSession = false,
     forceExternalJump = false,
+    allowUncalibratedModelSample = false,
     peerLastExternalUsageAtMs = 0,
     peer5hRatePctPerUsd = null,
     nowMs = Date.now(),
@@ -1603,6 +1758,36 @@ export function createQuotaReservationTracker({
       st.pendingModelCostsUsd = {};
     };
 
+    const retainOverflowPending = (
+      totalCost,
+      totalModelCosts,
+      expectedConsumePct,
+      actualConsumePct,
+      sinceMs
+    ) => {
+      if (expectedConsumePct > actualConsumePct + 1e-4 && expectedConsumePct > 1e-6) {
+        const ratio = qrClamp((expectedConsumePct - actualConsumePct) / expectedConsumePct, 0, 1);
+        const remCost = totalCost * ratio;
+        if (remCost >= 1e-4) {
+          const remModels = {};
+          if (totalModelCosts && typeof totalModelCosts === 'object') {
+            for (const [mKey, cVal] of Object.entries(totalModelCosts)) {
+              const scaled = Number(cVal) * ratio;
+              if (Number.isFinite(scaled) && scaled > 1e-6) {
+                remModels[mKey] = scaled;
+              }
+            }
+          }
+          st.pendingCostUsd = remCost;
+          st.pendingCostAtMs = nowMs;
+          st.pendingCostSinceMs = sinceMs > 0 ? sinceMs : nowMs;
+          st.pendingModelCostsUsd = remModels;
+          return;
+        }
+      }
+      clearPendingCost();
+    };
+
     const confirmRefund = (
       refundedPct,
       { keepPendingCost = false, preRefundHighPct = 0 } = {}
@@ -1638,6 +1823,7 @@ export function createQuotaReservationTracker({
       eventKind = 'refund';
     };
 
+    let keptPartialPendingCost = false;
     if (deltaOfficial <= -QR_REFUND_EPSILON_PCT) {
       // 4A. 同周期余额回升：区分「静默到期真退还」及「活跃期双副本回落待确认」
       if (st.activeLeases.length > 0) {
@@ -1770,7 +1956,8 @@ export function createQuotaReservationTracker({
         !isPostRefundReplicaBounce &&
         !hasLocalPoolActivity &&
         deltaOfficial >= QR_EXTERNAL_MIN_IDLE_DELTA_PCT;
-      const detectedWithRate = rate !== null && excessPct >= QR_MIN_JUMP_EXCESS_PCT;
+      const detectedWithRate =
+        !allowUncalibratedModelSample && rate !== null && excessPct >= QR_MIN_JUMP_EXCESS_PCT;
       const detectedColdStart =
         rate === null &&
         deltaOfficial >= QR_COLD_START_JUMP_PCT &&
@@ -1808,11 +1995,21 @@ export function createQuotaReservationTracker({
         }
         eventKind = isTentative ? 'lease_tentative' : 'lease';
       } else if (isSignificantShortfall) {
-        // 租约期内出现明显低于预期的官方增量：佐证租约存在并把显著缺口计入当前租约内消费
+        // 租约期内出现明显低于预期的官方增量：佐证租约存在并把显著缺口计入当前租约内消费；超出租约余额的未结算成本继续留存待配对
         qrConfirmAllLeases(st.activeLeases);
-        qrConsumeLeasesFifo(st.activeLeases, shortfall);
+        const actualShortfallConsumed = qrConsumeLeasesFifo(st.activeLeases, shortfall);
         for (let i = 0; i < st.activeLeases.length; i += 1) {
           st.activeLeases[i].lastTouchedMs = nowMs;
+        }
+        if (shortfall > actualShortfallConsumed + 1e-4 && expectedDeltaPct > 1e-6) {
+          retainOverflowPending(
+            effectiveDeltaCost,
+            effectiveDeltaModelCosts,
+            expectedDeltaPct,
+            deltaOfficial + actualShortfallConsumed,
+            pendingValid && st.pendingCostSinceMs > 0 ? st.pendingCostSinceMs : nowMs
+          );
+          keptPartialPendingCost = st.pendingCostUsd > 0;
         }
         eventKind = 'consume';
       } else {
@@ -1850,16 +2047,54 @@ export function createQuotaReservationTracker({
           st.lastQuotaTs > 0 && safeFetchTs > st.lastQuotaTs ? safeFetchTs - st.lastQuotaTs : 0;
         const calibCostUsd = pendingValid ? effectiveDeltaCost : rawDeltaCost;
         const calibModelCosts = pendingValid ? effectiveDeltaModelCosts : rawDeltaModelCosts;
+        const {
+          dominantModelKey: calibDominantModelKey,
+          dominantModelDeltaUsd: calibDominantModelDeltaUsd,
+          isPureSingleModel: calibIsPureSingleModel,
+        } = qrExtractDominantSingleModelDelta(
+          calibModelCosts,
+          calibCostUsd,
+          hasValidPrevModelBaseline
+        );
+        const mrExisting = calibIsPureSingleModel ? st.modelRates?.[calibDominantModelKey] : null;
+        const modelCostsKeys = Object.keys(calibModelCosts || {});
+        const hasKnownExpectedBasis = calibIsPureSingleModel
+          ? Boolean(mrExisting && (mrExisting.rateSamples || 0) >= 2 && Number.isFinite(mrExisting.ratePctPerUsd))
+          : modelCostsKeys.length > 0
+            ? modelCostsKeys.every((k) => (st.modelRates?.[k]?.rateSamples || 0) >= 2)
+            : (st.rateSamples || 0) >= QR_MODEL_RATE_MIN_UI_SAMPLES;
+        const isPartialLaggingSettlement =
+          !rejectedLease &&
+          st.activeLeases.length === 0 &&
+          hasKnownExpectedBasis &&
+          expectedDeltaPct >= 0.25 &&
+          shortfall >= Math.max(0.15, expectedDeltaPct * 0.45);
+
+        const isCloselyMatchedExpectedStep =
+          expectedDeltaPct >= 0.1 &&
+          Math.abs(excessPct) <=
+            Math.min(QR_MIN_JUMP_EXCESS_PCT, Math.max(0.12, expectedDeltaPct * 0.45));
         const canAcceptLongCacheSample =
           rate !== null &&
           Math.abs(excessPct) < QR_MIN_JUMP_EXCESS_PCT &&
-          calibCostUsd >= 0.15;
+          (calibCostUsd >= 0.15 || isCloselyMatchedExpectedStep);
         const canAcceptColdStartLongSample =
           rate === null &&
           (sampleIntervalMs >= 120_000 || pendingValid) &&
           calibCostUsd > QR_COLD_START_MAX_COST_USD &&
-          deltaOfficial / calibCostUsd <= 25;
-        if (
+          deltaOfficial / calibCostUsd <= QR_MAX_PLAUSIBLE_MODEL_RATE_PCT_PER_USD;
+        if (isPartialLaggingSettlement) {
+          // 上游仅结算了连续多步中的前序部分步骤（显著缺口 >= 45%）：保留未结算差额留待下一轮配对，不把残缺低倍率写入样本池
+          retainOverflowPending(
+            calibCostUsd,
+            calibModelCosts,
+            expectedDeltaPct,
+            deltaOfficial,
+            pendingValid && st.pendingCostSinceMs > 0 ? st.pendingCostSinceMs : nowMs
+          );
+          keptPartialPendingCost = st.pendingCostUsd > 0;
+          eventKind = 'partial_settle';
+        } else if (
           !rejectedLease &&
           st.activeLeases.length === 0 &&
           outsideBounceCooldown &&
@@ -1868,35 +2103,27 @@ export function createQuotaReservationTracker({
           deltaOfficial > 0.005 &&
           (deltaOfficial < QR_MIN_JUMP_EXCESS_PCT ||
             canAcceptLongCacheSample ||
-            canAcceptColdStartLongSample)
+            canAcceptColdStartLongSample ||
+            allowUncalibratedModelSample)
         ) {
-          let calibTotalModelDeltaUsd = 0;
-          let calibDominantModelKey = '';
-          let calibDominantModelDeltaUsd = 0;
-          for (const [mKey, dModel] of Object.entries(calibModelCosts)) {
-            if (!Number.isFinite(dModel) || dModel <= 1e-6) continue;
-            calibTotalModelDeltaUsd += dModel;
-            if (dModel > calibDominantModelDeltaUsd) {
-              calibDominantModelDeltaUsd = dModel;
-              calibDominantModelKey = mKey;
-            }
-          }
-          const calibModelMatchesTotal =
-            calibTotalModelDeltaUsd > 0 && calibTotalModelDeltaUsd <= calibCostUsd * 1.15 + 0.01;
-          const calibIsPureSingleModel = Boolean(
-            hasValidPrevModelBaseline &&
-              calibModelMatchesTotal &&
-              calibDominantModelKey &&
-              calibDominantModelDeltaUsd / calibTotalModelDeltaUsd >=
-                QR_MODEL_SINGLE_DOMINANCE_RATIO &&
-              calibDominantModelDeltaUsd >= 0.04
-          );
+          const calibSampleRate = deltaOfficial / calibCostUsd;
+          const isUncalibratedDivergentSingleModel =
+            calibIsPureSingleModel &&
+            allowUncalibratedModelSample &&
+            (!mrExisting || (mrExisting.rateSamples || 0) < 2) &&
+            (st.rateSamples || 0) >= QR_MODEL_RATE_MIN_UI_SAMPLES &&
+            rate !== null &&
+            Number.isFinite(rate) &&
+            rate > 0 &&
+            (calibSampleRate / rate >= QR_MIXED_MODEL_RATE_SPREAD_RATIO ||
+              rate / calibSampleRate >= QR_MIXED_MODEL_RATE_SPREAD_RATIO);
           // 纯净未租约且无近期副本抖动的增量消耗：进入滚动中位数费率校准池；纯单模型步同步校准该模型费率
-          // 并行混跑多个已知费率差异显著（>=1.5x）的模型时，跳过池级 rateWindow 避免拉偏费率
+          // 并行混跑多个已知费率差异显著（>=1.5x）的模型、或首次校准高倍率新单模型时，跳过池级 rateWindow 避免拉偏费率
           const skipPoolRateForMixedModels =
-            !calibIsPureSingleModel && qrHasDivergentMixedModels(st, calibModelCosts);
+            (!calibIsPureSingleModel && qrHasDivergentMixedModels(st, calibModelCosts)) ||
+            isUncalibratedDivergentSingleModel;
           if (!skipPoolRateForMixedModels) {
-            qrRecordRateSample(st, deltaOfficial / calibCostUsd);
+            qrRecordRateSample(st, calibSampleRate);
           }
           if (calibIsPureSingleModel) {
             const mr = qrGetOrCreateModelRate(st, calibDominantModelKey, nowMs);
@@ -1904,9 +2131,13 @@ export function createQuotaReservationTracker({
             mr.lastSeenMs = nowMs;
           }
         }
-        eventKind = rejectedLease ? 'lease_rejected' : 'normal';
+        if (!isPartialLaggingSettlement) {
+          eventKind = rejectedLease ? 'lease_rejected' : 'normal';
+        }
       }
-      clearPendingCost();
+      if (!keptPartialPendingCost) {
+        clearPendingCost();
+      }
     } else if (rawDeltaCost > 0) {
       // 4C. 官方已用比例持平但本地产生真实消耗：先缓冲短期记账延迟，跨过延迟窗仍持平再扣减租约
       const hasBufferedLeaseCost = st.pendingCostUsd > 0 && st.pendingCostSinceMs > 0;
@@ -1926,13 +2157,12 @@ export function createQuotaReservationTracker({
           const consumedPct = qrEstimateModelWeightedPct(st, accModelCosts, accCost, rate);
           expectedDeltaPct = consumedPct;
           excessPct = deltaOfficial - expectedDeltaPct;
-          if (consumedPct > 0) {
-            qrConsumeLeasesFifo(st.activeLeases, consumedPct);
-          }
+          const actualConsumedPct =
+            consumedPct > 0 ? qrConsumeLeasesFifo(st.activeLeases, consumedPct) : 0;
           for (let i = 0; i < st.activeLeases.length; i += 1) {
             st.activeLeases[i].lastTouchedMs = nowMs;
           }
-          clearPendingCost();
+          retainOverflowPending(accCost, accModelCosts, consumedPct, actualConsumedPct, sinceMs);
           eventKind = 'consume';
         } else {
           st.pendingCostUsd = accCost;
@@ -1957,22 +2187,30 @@ export function createQuotaReservationTracker({
       nowMs - st.pendingCostSinceMs >= QR_CONSUME_LAG_GRACE_MS
     ) {
       // 4C-2. 无新增花费但已跨过 25s 延迟观察窗且官方仍原地踏步：确认此前缓冲成本已在租约内消化
+      const bufferedCost = st.pendingCostUsd;
+      const bufferedModelCosts = st.pendingModelCostsUsd;
+      const bufferedSinceMs = st.pendingCostSinceMs;
       qrConfirmAllLeases(st.activeLeases);
       const consumedPct = qrEstimateModelWeightedPct(
         st,
-        st.pendingModelCostsUsd,
-        st.pendingCostUsd,
+        bufferedModelCosts,
+        bufferedCost,
         rate
       );
       expectedDeltaPct = consumedPct;
       excessPct = deltaOfficial - expectedDeltaPct;
-      if (consumedPct > 0) {
-        qrConsumeLeasesFifo(st.activeLeases, consumedPct);
-      }
+      const actualConsumedPct =
+        consumedPct > 0 ? qrConsumeLeasesFifo(st.activeLeases, consumedPct) : 0;
       for (let i = 0; i < st.activeLeases.length; i += 1) {
         st.activeLeases[i].lastTouchedMs = nowMs;
       }
-      clearPendingCost();
+      retainOverflowPending(
+        bufferedCost,
+        bufferedModelCosts,
+        consumedPct,
+        actualConsumedPct,
+        bufferedSinceMs
+      );
       eventKind = 'consume';
     }
 
@@ -2009,7 +2247,7 @@ export function createQuotaReservationTracker({
       (effectiveDeltaCost <= 0 || deltaOfficial / effectiveDeltaCost > 25);
     if (prunedExpiredLeases || isImplausibleUncalibratedJump) {
       qrResetSlopeAnchor(st, slopeUsed, safeCost, safeCalls, safeUnpriced);
-    } else {
+    } else if (!keptPartialPendingCost) {
       qrUpdateSlopeSamples(st, slopeUsed, safeCost, safeCalls, safeUnpriced);
     }
 
@@ -2161,30 +2399,40 @@ export function createQuotaReservationTracker({
         const peerExtTs5h = Number(prevWkSt?.lastExternalUsageAtMs) || 0;
         const peerExtTsWk = Number(prev5hSt?.lastExternalUsageAtMs) || 0;
 
-        // 第 2 层：同一快照下 5h / 周限按已校准费率等比同涨 -> 判定为同一笔家庭组/外部真实消耗而非租约
+        const preview5h =
+          used5hExact !== null
+            ? qrComputeBucketDeltaPreview(prev5hSt, {
+                officialUsedPct: used5hExact,
+                resetTimeMs: reset5hMs,
+                quotaFetchedAtMs,
+                cycleCostUsd: cost5hUsd,
+                modelCostsUsd: modelCosts5h,
+                unpricedCalls: unpriced5h,
+                nowMs,
+              })
+            : null;
+        const previewWk =
+          usedWkExact !== null
+            ? qrComputeBucketDeltaPreview(prevWkSt, {
+                officialUsedPct: usedWkExact,
+                resetTimeMs: resetWkMs,
+                quotaFetchedAtMs,
+                cycleCostUsd: costWkUsd,
+                modelCostsUsd: modelCostsWk,
+                unpricedCalls: unpricedWk,
+                nowMs,
+              })
+            : null;
+
+        // 第 2 层：同一快照下 5h / 周限按已校准费率等比同涨 -> 先排除未校准本机新单模型的等比真实消耗，其余判定为家庭组/外部消耗
+        const isUncalibratedModelCoMove = qrDetectUncalibratedSingleModelCoMove(
+          prev5hSt,
+          prevWkSt,
+          preview5h,
+          previewWk
+        );
         const isProportionalExternal =
-          used5hExact !== null && usedWkExact !== null
-            ? qrDetectProportionalExternalJump(
-                prev5hSt,
-                prevWkSt,
-                {
-                  officialUsedPct: used5hExact,
-                  resetTimeMs: reset5hMs,
-                  quotaFetchedAtMs,
-                  cycleCostUsd: cost5hUsd,
-                  modelCostsUsd: modelCosts5h,
-                  nowMs,
-                },
-                {
-                  officialUsedPct: usedWkExact,
-                  resetTimeMs: resetWkMs,
-                  quotaFetchedAtMs,
-                  cycleCostUsd: costWkUsd,
-                  modelCostsUsd: modelCostsWk,
-                  nowMs,
-                }
-              )
-            : false;
+          !isUncalibratedModelCoMove && qrDetectProportionalExternalJump(preview5h, previewWk);
 
         const res5h =
           used5hExact !== null
@@ -2206,6 +2454,7 @@ export function createQuotaReservationTracker({
                 recent10mCostUsd,
                 hasRunningLocalSession,
                 forceExternalJump: isProportionalExternal,
+                allowUncalibratedModelSample: isUncalibratedModelCoMove,
                 peerLastExternalUsageAtMs: peerExtTs5h,
                 nowMs,
               })
@@ -2239,6 +2488,7 @@ export function createQuotaReservationTracker({
                 recent10mCostUsd,
                 hasRunningLocalSession,
                 forceExternalJump: isProportionalExternal,
+                allowUncalibratedModelSample: isUncalibratedModelCoMove,
                 peerLastExternalUsageAtMs: updated5hExtTs,
                 peer5hRatePctPerUsd,
                 nowMs,

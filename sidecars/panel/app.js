@@ -21948,6 +21948,8 @@ const QuotaPoolsWidget = defineComponent({
                     eqFull5hTokens: item.eqFull5hTokens,
                     eqFullWeeklyTokens: item.eqFullWeeklyTokens,
                     samples: item.samples,
+                    source: item.source || null,
+                    isPreliminary: Boolean(item.isPreliminary),
                   })
                 ),
                 ...(needsWeeklyFallbackRow

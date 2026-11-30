@@ -1106,3 +1106,67 @@ test('GetUserStatus >6h weekly resetTime fallback and usageRevision bump when of
     'usageRevision must increment when official weekly reset anchor arrives and alters cycle window'
   );
 });
+
+test('Pro user Shape 3: both Argon and Carbon divergent from Gemini synthesize separate pools even when Argon and Carbon fractions are close', async () => {
+  const CARBON = 'MODEL_PLACEHOLDER_M429';
+  const geminiWkReset = new Date(Date.now() + 50 * 3600_000).toISOString();
+  const argonWkReset = new Date(Date.now() + 120 * 3600_000).toISOString();
+  const carbonWkReset = new Date(Date.now() + 140 * 3600_000).toISOString();
+  const fiveHourReset = new Date(Date.now() + 2 * 3600_000).toISOString();
+
+  const h = backendHarness({
+    summaries: { carbonConv: { stepCount: 1 } },
+    trajectories: { carbonConv: { trajectory: { steps: [makeStep(1, CARBON)] } } },
+    userStatus: {
+      userTier: { id: 'g1-pro-tier', name: 'Google AI Pro' },
+      cascadeModelConfigData: {
+        clientModelConfigs: [
+          {
+            label: 'Gemini 4 Argon (High)',
+            modelId: 'gemini-4-argon-high',
+            modelOrAlias: { model: ARGON },
+            quotaInfo: { remainingFraction: 1 },
+          },
+          {
+            label: 'Gemini 4 Carbon (High)',
+            modelId: 'gemini-4-carbon-high',
+            modelOrAlias: { model: CARBON },
+            quotaInfo: { remainingFraction: 0.99, resetTime: carbonWkReset },
+          },
+          {
+            label: 'Gemini 3.8 Flash (High)',
+            modelId: 'gemini-3.8-flash-high',
+            modelOrAlias: { model: FLASH },
+            quotaInfo: { remainingFraction: 0.78, resetTime: geminiWkReset },
+          },
+        ],
+      },
+    },
+    quotaSummary: {
+      groups: [
+        {
+          displayName: 'Gemini Models',
+          buckets: [
+            { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.85, resetTime: fiveHourReset },
+            { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.78, resetTime: geminiWkReset },
+          ],
+        },
+        {
+          displayName: 'Gemini 4 Argon',
+          buckets: [
+            { bucketId: 'argon-weekly', window: 'weekly', remainingFraction: 1, resetTime: argonWkReset },
+          ],
+        },
+      ],
+    },
+  });
+
+  const p = await h.buildTelemetryPayloadInternal('carbonConv');
+  const carbonPool = p.quotas.pools.find((pool) => pool.poolKey === 'Carbon');
+  assert.ok(carbonPool, 'Carbon pool must not be swallowed when near Argon remainingFraction');
+  assert.equal(carbonPool.has5h, false);
+  assert.equal(carbonPool.hasWeekly, true);
+  assert.equal(carbonPool.weeklyRemainingPct, 99);
+  assert.equal(p.quotas.activePool.family, 'Carbon');
+  assert.equal(p.quotas.weekly.remainingPct, 99);
+});

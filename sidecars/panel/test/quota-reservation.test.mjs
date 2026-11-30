@@ -3120,3 +3120,569 @@ test('quota-reservation: suppresses inverted weekly < 5h full-pool estimate caus
   assert.equal(finalEst.sourceWeekly, 'calibrated');
   assert.equal(finalEst.eqFullWeeklyUsd, 100);
 });
+
+test('quota-reservation: switching from calibrated 1x Neon/Hydrogen to higher-rate Carbon calibrates Carbon without false external_usage or $0.105-$0.15 dead zone', () => {
+  const tracker = createQuotaReservationTracker();
+  const RATE_1X_5H = 100 / 30; // 3.3333 %/$ ($30 full 5h)
+  const RATE_1X_WK = 100 / 120; // 0.8333 %/$ ($120 full weekly)
+  const RATE_CARBON_5H = RATE_1X_5H * 2; // 6.6667 %/$ (2x promo weight)
+  const RATE_CARBON_WK = RATE_1X_WK * 2; // 1.6667 %/$
+
+  const mkPools = (u5, uw) =>
+    new Map([
+      [
+        'Gemini',
+        {
+          poolKey: 'Gemini',
+          poolLabel: 'Gemini',
+          family: 'Gemini',
+          has5h: true,
+          hasWeekly: true,
+          remainingFraction: 1 - u5 / 100,
+          usedPct: u5,
+          resetTime: new Date(RESET_5H).toISOString(),
+          weeklyRemainingFraction: 1 - uw / 100,
+          weeklyUsedPct: uw,
+          weeklyResetTime: new Date(RESET_WK).toISOString(),
+        },
+      ],
+    ]);
+
+  const mkStats = (modelCosts, ts) => {
+    const totalCost = Object.values(modelCosts).reduce((s, v) => s + v, 0);
+    const modelTokens = Object.fromEntries(
+      Object.entries(modelCosts).map(([k, v]) => [k, Math.round(v * 2_000_000)])
+    );
+    const totalTokens = Object.values(modelTokens).reduce((s, v) => s + v, 0);
+    return new Map([
+      [
+        'Gemini',
+        {
+          cycle5h: { costUsd: totalCost, calls: 10, tokens: totalTokens, unpricedCalls: 0 },
+          cycleWeekly: { costUsd: totalCost, calls: 10, tokens: totalTokens, unpricedCalls: 0 },
+          pricedTokens5h: totalTokens,
+          pricedTokensWeekly: totalTokens,
+          exactCost5hUsd: totalCost,
+          exactCostWeeklyUsd: totalCost,
+          modelCosts5h: { ...modelCosts },
+          modelCostsWeekly: { ...modelCosts },
+          modelTokens5h: modelTokens,
+          modelTokensWeekly: modelTokens,
+          recent10m: { lastActivityMs: ts, activeSessionCount: 1, costUsd: 0.15 },
+        },
+      ],
+    ]);
+  };
+
+  let ts = T0;
+  let u5 = 5.0;
+  let uw = 15.0; // pre-existing historical weekly offset
+  const costs = {
+    'Gemini 4 Neon': 0.5,
+    'Gemini 4 Hydrogen': 0.5,
+  };
+
+  // Baseline
+  tracker.updatePools({
+    endpointId: 'local',
+    accountScope: 'pro@example.com',
+    quotaPoolsMap: mkPools(u5, uw),
+    poolCycleStats: mkStats(costs, ts),
+    runningPoolKeys: new Set(['Gemini']),
+    quotaFetchedAtMs: ts,
+    nowMs: ts,
+  });
+
+  // 1. Calibrate Neon (3 steps, including $0.12 in the former $0.105-$0.15 dead zone) & Hydrogen (3 steps) at 1x
+  for (const stepCost of [0.08, 0.12, 0.12]) {
+    ts += 180_000;
+    costs['Gemini 4 Neon'] = +(costs['Gemini 4 Neon'] + stepCost).toFixed(6);
+    u5 = +(u5 + stepCost * RATE_1X_5H).toFixed(6);
+    uw = +(uw + stepCost * RATE_1X_WK).toFixed(6);
+    tracker.updatePools({
+      endpointId: 'local',
+      accountScope: 'pro@example.com',
+      quotaPoolsMap: mkPools(u5, uw),
+      poolCycleStats: mkStats(costs, ts),
+      runningPoolKeys: new Set(['Gemini']),
+      quotaFetchedAtMs: ts,
+      nowMs: ts,
+    });
+  }
+  for (const stepCost of [0.08, 0.12, 0.1]) {
+    ts += 180_000;
+    costs['Gemini 4 Hydrogen'] = +(costs['Gemini 4 Hydrogen'] + stepCost).toFixed(6);
+    u5 = +(u5 + stepCost * RATE_1X_5H).toFixed(6);
+    uw = +(uw + stepCost * RATE_1X_WK).toFixed(6);
+    tracker.updatePools({
+      endpointId: 'local',
+      accountScope: 'pro@example.com',
+      quotaPoolsMap: mkPools(u5, uw),
+      poolCycleStats: mkStats(costs, ts),
+      runningPoolKeys: new Set(['Gemini']),
+      quotaFetchedAtMs: ts,
+      nowMs: ts,
+    });
+  }
+
+  // Verify $0.12 1x steps were NOT dropped by a $0.105-$0.15 dead zone
+  const st5hBeforeCarbon = tracker._buckets.get('local::pro@example.com::Gemini::5h');
+  assert.equal(st5hBeforeCarbon.modelRates['Gemini 4 Neon'].rateSamples, 3);
+  assert.equal(st5hBeforeCarbon.modelRates['Gemini 4 Hydrogen'].rateSamples, 3);
+
+  // 2. Now user runs Gemini 4 Carbon (2x = 6.67 %/$ 5h, 1.67 %/$ weekly) across 3 180s windows ($0.08, $0.15, $0.20):
+  // previously $0.08 hit the dead zone and $0.15/$0.20 were misclassified as family-group external_usage!
+  costs['Gemini 4 Carbon'] = 0;
+  let afterCarbonPools = null;
+  for (const stepCost of [0.08, 0.15, 0.2]) {
+    ts += 180_000;
+    costs['Gemini 4 Carbon'] = +(costs['Gemini 4 Carbon'] + stepCost).toFixed(6);
+    u5 = +(u5 + stepCost * RATE_CARBON_5H).toFixed(6);
+    uw = +(uw + stepCost * RATE_CARBON_WK).toFixed(6);
+    afterCarbonPools = mkPools(u5, uw);
+    tracker.updatePools({
+      endpointId: 'local',
+      accountScope: 'pro@example.com',
+      quotaPoolsMap: afterCarbonPools,
+      poolCycleStats: mkStats(costs, ts),
+      runningPoolKeys: new Set(['Gemini']),
+      quotaFetchedAtMs: ts,
+      nowMs: ts,
+    });
+    assert.equal(afterCarbonPools.get('Gemini').reservedPct, 0, 'Carbon 2x burn must not create false lease');
+  }
+
+  const est = afterCarbonPools.get('Gemini').rateEstimate;
+  assert.ok(est, 'rateEstimate present');
+  assert.equal(
+    est.externalUsage?.used5hPct ?? 0,
+    0,
+    'local Carbon 2x burn must not be misclassified as family-group 5h external usage'
+  );
+  const carbonEntry = est.models.find((m) => m.model === 'Gemini 4 Carbon');
+  const neonEntry = est.models.find((m) => m.model === 'Gemini 4 Neon');
+  const hydrogenEntry = est.models.find((m) => m.model === 'Gemini 4 Hydrogen');
+  assert.ok(carbonEntry, 'Gemini 4 Carbon appears in rateEstimate.models after 3 180s samples');
+  assert.equal(carbonEntry.samples, 3);
+  assert.equal(carbonEntry.multiplier, 2);
+  assert.equal(carbonEntry.eqFull5hUsd, 15);
+  assert.equal(carbonEntry.eqFullWeeklyUsd, 60);
+  assert.equal(neonEntry.multiplier, 1);
+  assert.equal(hydrogenEntry.multiplier, 1);
+
+  // 3. Guardrail A: A staggered 5h-only lease (+1.0% on 5h) on a fresh uncalibrated model (Argon 2x) STILL registers as a lease
+  ts += 180_000;
+  costs['Gemini 4 Argon'] = 0.05;
+  u5 = +(u5 + 0.05 * RATE_CARBON_5H + 1.0).toFixed(6);
+  uw = +(uw + 0.05 * RATE_CARBON_WK).toFixed(6);
+  const leasePools = mkPools(u5, uw);
+  tracker.updatePools({
+    endpointId: 'local',
+    accountScope: 'pro@example.com',
+    quotaPoolsMap: leasePools,
+    poolCycleStats: mkStats(costs, ts),
+    runningPoolKeys: new Set(['Gemini']),
+    quotaFetchedAtMs: ts,
+    nowMs: ts,
+  });
+  assert.ok(leasePools.get('Gemini').reservedPct >= 0.9, 'staggered 5h lease on uncalibrated model still detected');
+
+  // Refund that full lease excess (~1.17%) so activeLeases clears before testing concurrent family burst
+  ts += 10 * 60 * 1000;
+  u5 = +(u5 - 1.17).toFixed(6);
+  tracker.updatePools({
+    endpointId: 'local',
+    accountScope: 'pro@example.com',
+    quotaPoolsMap: mkPools(u5, uw),
+    poolCycleStats: new Map([
+      [
+        'Gemini',
+        {
+          ...mkStats(costs, ts - 10 * 60 * 1000).get('Gemini'),
+          recent10m: { lastActivityMs: ts - 10 * 60 * 1000, activeSessionCount: 0, costUsd: 0 },
+        },
+      ],
+    ]),
+    quotaFetchedAtMs: ts,
+    nowMs: ts,
+  });
+
+  // 4. Guardrail B: Implausible 13x burst ($0.05 local uncalibrated Helix + $0.60 concurrent family jump) STILL triggers external_usage
+  ts += 180_000;
+  costs['Gemini 4 Helix'] = 0.05;
+  u5 = +(u5 + 0.65 * RATE_1X_5H).toFixed(6);
+  uw = +(uw + 0.65 * RATE_1X_WK).toFixed(6);
+  const burstPools = mkPools(u5, uw);
+  tracker.updatePools({
+    endpointId: 'local',
+    accountScope: 'pro@example.com',
+    quotaPoolsMap: burstPools,
+    poolCycleStats: mkStats(costs, ts),
+    runningPoolKeys: new Set(['Gemini']),
+    quotaFetchedAtMs: ts,
+    nowMs: ts,
+  });
+  assert.equal(burstPools.get('Gemini').reservedPct, 0);
+  assert.ok(
+    (burstPools.get('Gemini').rateEstimate?.externalUsage?.used5hPct || 0) >= 1.8,
+    'implausible >6x concurrent family burst is still caught as external_usage'
+  );
+});
+
+test('quota-reservation: 9m batched Carbon settlement survives partial-lease overflow, surfaces 1-sample preliminary model card, and self-heals false recent externalUsage', async () => {
+  const persisted = {
+    version: 2,
+    savedAt: new Date(T0).toISOString(),
+    buckets: {
+      'local::live@example.com::Gemini::5h': {
+        resetTimeMs: RESET_5H,
+        lastQuotaTs: T0,
+        lastOfficialUsedPct: 47.147,
+        lastCycleCostUsd: 4.6986,
+        lastCycleCalls: 100,
+        lastPricedTokens: 20_000_000,
+        lastModelCostsUsd: { 'Gemini 4 Hydrogen': 0.4095, 'Gemini 4 Carbon': 4.2891 },
+        ratePctPerUsd: 3.3333,
+        rateSamples: 22,
+        rateWindow: [3.3333, 3.3333, 3.3333, 3.3333],
+        modelRates: {
+          'Gemini 4 Neon': { ratePctPerUsd: 3.3333, rateSamples: 14, rateWindow: [3.3333, 3.3333, 3.3333], lastSeenMs: T0 },
+          'Gemini 4 Hydrogen': { ratePctPerUsd: 3.3333, rateSamples: 8, rateWindow: [3.3333, 3.3333, 3.3333], lastSeenMs: T0 },
+        },
+        activeLeases: [{ amountPct: 0.4, remainingPct: 0.4, createdAtMs: T0 - 60_000, lastTouchedMs: T0 - 60_000, confirmed: false, tentative: true }],
+        hasExternalUsage: true,
+        lastExternalUsageAtMs: T0 - 60_000, // recent false external flag (1m ago)
+        externalUsedPct: 30.945,
+        externalEvents: 3,
+      },
+      'local::live@example.com::Gemini::weekly': {
+        resetTimeMs: RESET_WK,
+        lastQuotaTs: T0,
+        lastOfficialUsedPct: 45.462,
+        lastCycleCostUsd: 21.1244,
+        lastCycleCalls: 460,
+        lastPricedTokens: 90_000_000,
+        lastModelCostsUsd: { 'Gemini 4 Hydrogen': 9.9312, 'Gemini 4 Neon': 6.9041, 'Gemini 4 Carbon': 4.2891 },
+        ratePctPerUsd: 0.8333,
+        rateSamples: 42,
+        rateWindow: [0.8333, 0.8333, 0.8333, 0.8333],
+        modelRates: {
+          'Gemini 4 Neon': { ratePctPerUsd: 0.8333, rateSamples: 22, rateWindow: [0.8333, 0.8333, 0.8333], lastSeenMs: T0 },
+          'Gemini 4 Hydrogen': { ratePctPerUsd: 0.8333, rateSamples: 20, rateWindow: [0.8333, 0.8333, 0.8333], lastSeenMs: T0 },
+        },
+        activeLeases: [{ amountPct: 0.1, remainingPct: 0.1, createdAtMs: T0 - 60_000, lastTouchedMs: T0 - 60_000, confirmed: false, tentative: true }],
+        hasExternalUsage: true,
+        lastExternalUsageAtMs: T0 - 60_000,
+        externalUsedPct: 13.7,
+        externalEvents: 1,
+      },
+    },
+    events: [],
+  };
+
+  const tracker = createQuotaReservationTracker({ loadState: () => persisted });
+  const mkPools = (u5, uw) =>
+    new Map([
+      [
+        'Gemini',
+        {
+          poolKey: 'Gemini',
+          poolLabel: 'Gemini',
+          family: 'Gemini',
+          has5h: true,
+          hasWeekly: true,
+          remainingFraction: 1 - u5 / 100,
+          usedPct: u5,
+          resetTime: new Date(RESET_5H).toISOString(),
+          weeklyRemainingFraction: 1 - uw / 100,
+          weeklyUsedPct: uw,
+          weeklyResetTime: new Date(RESET_WK).toISOString(),
+        },
+      ],
+    ]);
+  const mkStats = (carbonTotal, ts) => {
+    const c5 = +(0.4095 + carbonTotal).toFixed(6);
+    const cw = +(9.9312 + 6.9041 + carbonTotal).toFixed(6);
+    return new Map([
+      [
+        'Gemini',
+        {
+          cycle5h: { costUsd: c5, calls: 110, tokens: 24_000_000, unpricedCalls: 0 },
+          cycleWeekly: { costUsd: cw, calls: 470, tokens: 94_000_000, unpricedCalls: 0 },
+          pricedTokens5h: 24_000_000,
+          pricedTokensWeekly: 94_000_000,
+          exactCost5hUsd: c5,
+          exactCostWeeklyUsd: cw,
+          modelCosts5h: { 'Gemini 4 Hydrogen': 0.4095, 'Gemini 4 Carbon': carbonTotal },
+          modelCostsWeekly: { 'Gemini 4 Hydrogen': 9.9312, 'Gemini 4 Neon': 6.9041, 'Gemini 4 Carbon': carbonTotal },
+          recent10m: { lastActivityMs: ts, activeSessionCount: 1, costUsd: 1.0 },
+        },
+      ],
+    ]);
+  };
+
+  // Poll 1 (T+3m): Official flat, Carbon +$0.50 -> buffers lag_pending
+  tracker.updatePools({
+    endpointId: 'local',
+    accountScope: 'live@example.com',
+    quotaPoolsMap: mkPools(47.147, 45.462),
+    poolCycleStats: mkStats(4.7891, T0 + 180_000),
+    runningPoolKeys: new Set(['Gemini']),
+    quotaFetchedAtMs: T0 + 180_000,
+    nowMs: T0 + 180_000,
+  });
+
+  // Poll 2 (T+6m): Official STILL flat, Carbon +$0.40 -> consumes tiny 0.4%/0.1% lease, MUST retain overflow pending cost!
+  tracker.updatePools({
+    endpointId: 'local',
+    accountScope: 'live@example.com',
+    quotaPoolsMap: mkPools(47.147, 45.462),
+    poolCycleStats: mkStats(5.1891, T0 + 360_000),
+    runningPoolKeys: new Set(['Gemini']),
+    quotaFetchedAtMs: T0 + 360_000,
+    nowMs: T0 + 360_000,
+  });
+
+  // Poll 3 (T+9m): Upstream settles batched +10.2% 5h & +2.55% weekly with +$0.19 new Carbon
+  const settledPools = mkPools(57.347, 48.012);
+  tracker.updatePools({
+    endpointId: 'local',
+    accountScope: 'live@example.com',
+    quotaPoolsMap: settledPools,
+    poolCycleStats: mkStats(5.3791, T0 + 540_000),
+    runningPoolKeys: new Set(['Gemini']),
+    quotaFetchedAtMs: T0 + 540_000,
+    nowMs: T0 + 540_000,
+  });
+
+  const est = settledPools.get('Gemini').rateEstimate;
+  const carbonRow = est?.models?.find((m) => m.model === 'Gemini 4 Carbon');
+  assert.ok(carbonRow, 'Gemini 4 Carbon immediately surfaces in rateEstimate.models on 1st settled batch');
+  assert.equal(carbonRow.isPreliminary, true);
+  assert.equal(carbonRow.samples, 1);
+  assert.ok(carbonRow.multiplier >= 3 && carbonRow.multiplier <= 4.5, `multiplier=${carbonRow.multiplier}`);
+
+  // 5h false externalUsedPct (30.945%) & recent flag self-heal to 0 because local costs explain 100% of 57.35%
+  const st5hAfter = tracker._buckets.get('local::live@example.com::Gemini::5h');
+  assert.equal(st5hAfter.externalUsedPct, 0, '5h polluted externalUsedPct self-heals to 0');
+  assert.equal(st5hAfter.hasExternalUsage, false, '5h false hasExternalUsage clears immediately');
+
+  // Verify QuotaPoolsWidget renders preliminary badge on the 1-sample Carbon row
+  const { document } = createMockDom();
+  const origDocument = globalThis.document;
+  const origWindow = globalThis.window;
+  globalThis.document = document;
+  globalThis.window = {
+    innerWidth: 960,
+    innerHeight: 720,
+    addEventListener() {},
+    removeEventListener() {},
+    location: { origin: 'http://127.0.0.1:0', href: 'http://127.0.0.1:0/' },
+  };
+  try {
+    const [{ setI18nLanguage }, { QuotaPoolsWidget }] = await Promise.all([
+      import('../src/i18n/index.js'),
+      import('../src/components/widgets/QuotaPoolsWidget.js'),
+    ]);
+    setI18nLanguage('zh-CN');
+    const widget = QuotaPoolsWidget();
+    widget.refs.update({
+      data: {
+        account: { email: 'live@example.com', tierName: 'Google AI Pro' },
+        quotas: { pools: [settledPools.get('Gemini')], weekly: { isOfficial: true } },
+      },
+      minuteTick: 1,
+    });
+    const rows = widget.refs.ratePopoverEl.querySelectorAll('.quota-rate-model-row');
+    assert.equal(rows.length, 3);
+    assert.match(rows[0].textContent, /Gemini 4 Carbon/);
+    assert.match(rows[0].textContent, /周期初估/);
+    widget.destroy();
+  } finally {
+    globalThis.document = origDocument;
+    globalThis.window = origWindow;
+  }
+});
+
+test('quota-reservation: partial multi-step settlement carries forward unsettled cost without polluting model rateWindow or triggering false external_usage', () => {
+  const T0 = Date.parse('2026-11-30T15:15:00.000Z');
+  const RESET_5H = T0 + 3 * 3600_000;
+  const RESET_WK = T0 + 5 * 24 * 3600_000;
+
+  const persisted = {
+    version: 2,
+    buckets: {
+      'local::partial@example.com::Gemini::5h': {
+        resetTimeMs: RESET_5H,
+        lastQuotaTs: T0,
+        lastOfficialUsedPct: 60.0,
+        lastCycleCostUsd: 6.0,
+        lastCycleCalls: 120,
+        lastPricedTokens: 25_000_000,
+        lastModelCostsUsd: { 'Gemini 4 Neon': 3.0, 'Gemini 4 Carbon': 3.0 },
+        ratePctPerUsd: 3.3333,
+        rateSamples: 12,
+        rateWindow: [3.3333, 3.3333, 3.3333, 3.3333],
+        modelRates: {
+          'Gemini 4 Neon': {
+            ratePctPerUsd: 3.3333,
+            rateSamples: 10,
+            rateWindow: [3.3333, 3.3333, 3.3333],
+            lastSeenMs: T0,
+          },
+          'Gemini 4 Carbon': {
+            ratePctPerUsd: 10.0,
+            rateSamples: 2,
+            rateWindow: [10.0, 10.0],
+            lastSeenMs: T0,
+          },
+        },
+        activeLeases: [],
+        hasExternalUsage: false,
+        lastExternalUsageAtMs: 0,
+        externalUsedPct: 0,
+        externalEvents: 0,
+      },
+      'local::partial@example.com::Gemini::weekly': {
+        resetTimeMs: RESET_WK,
+        lastQuotaTs: T0,
+        lastOfficialUsedPct: 40.0,
+        lastCycleCostUsd: 24.0,
+        lastCycleCalls: 500,
+        lastPricedTokens: 100_000_000,
+        lastModelCostsUsd: { 'Gemini 4 Neon': 21.0, 'Gemini 4 Carbon': 3.0 },
+        ratePctPerUsd: 0.8333,
+        rateSamples: 30,
+        rateWindow: [0.8333, 0.8333, 0.8333, 0.8333],
+        modelRates: {
+          'Gemini 4 Neon': {
+            ratePctPerUsd: 0.8333,
+            rateSamples: 28,
+            rateWindow: [0.8333, 0.8333, 0.8333],
+            lastSeenMs: T0,
+          },
+          'Gemini 4 Carbon': {
+            ratePctPerUsd: 2.5,
+            rateSamples: 2,
+            rateWindow: [2.5, 2.5],
+            lastSeenMs: T0,
+          },
+        },
+        activeLeases: [],
+        hasExternalUsage: false,
+        lastExternalUsageAtMs: 0,
+        externalUsedPct: 0,
+        externalEvents: 0,
+      },
+    },
+    events: [],
+  };
+
+  const tracker = createQuotaReservationTracker({ loadState: () => persisted });
+  const mkPools = (u5, uw) =>
+    new Map([
+      [
+        'Gemini',
+        {
+          poolKey: 'Gemini',
+          poolLabel: 'Gemini',
+          family: 'Gemini',
+          has5h: true,
+          hasWeekly: true,
+          remainingFraction: 1 - u5 / 100,
+          usedPct: u5,
+          resetTime: new Date(RESET_5H).toISOString(),
+          weeklyRemainingFraction: 1 - uw / 100,
+          weeklyUsedPct: uw,
+          weeklyResetTime: new Date(RESET_WK).toISOString(),
+        },
+      ],
+    ]);
+  const mkStats = (carbonCost, callsDelta, ts) =>
+    new Map([
+      [
+        'Gemini',
+        {
+          cycle5h: { costUsd: +(3.0 + carbonCost).toFixed(6), calls: 120 + callsDelta, tokens: 26_000_000, unpricedCalls: 0 },
+          cycleWeekly: { costUsd: +(21.0 + carbonCost).toFixed(6), calls: 500 + callsDelta, tokens: 101_000_000, unpricedCalls: 0 },
+          pricedTokens5h: 26_000_000,
+          pricedTokensWeekly: 101_000_000,
+          exactCost5hUsd: +(3.0 + carbonCost).toFixed(6),
+          exactCostWeeklyUsd: +(21.0 + carbonCost).toFixed(6),
+          modelCosts5h: { 'Gemini 4 Neon': 3.0, 'Gemini 4 Carbon': carbonCost },
+          modelCostsWeekly: { 'Gemini 4 Neon': 21.0, 'Gemini 4 Carbon': carbonCost },
+          recent10m: { lastActivityMs: ts, activeSessionCount: 1, costUsd: 0.8 },
+        },
+      ],
+    ]);
+
+  // Poll 1 (T+3m): Carbon spends +$0.61 (expected +6.10% 5h / +1.525% wk), upstream only settles +2.00% 5h / +0.50% wk
+  tracker.updatePools({
+    endpointId: 'local',
+    accountScope: 'partial@example.com',
+    quotaPoolsMap: mkPools(62.0, 40.5),
+    poolCycleStats: mkStats(3.61, 4, T0 + 180_000),
+    runningPoolKeys: new Set(['Gemini']),
+    quotaFetchedAtMs: T0 + 180_000,
+    nowMs: T0 + 180_000,
+  });
+
+  const st5hMid = tracker._buckets.get('local::partial@example.com::Gemini::5h');
+  assert.equal(
+    st5hMid.modelRates['Gemini 4 Carbon'].rateSamples,
+    2,
+    'partial settlement does NOT push corrupted low rate into Carbon rateWindow'
+  );
+  assert.ok(
+    Math.abs(st5hMid.pendingCostUsd - 0.41) < 0.01,
+    `carries forward ~$0.41 unsettled Carbon cost (actual=${st5hMid.pendingCostUsd})`
+  );
+
+  // Poll 2 (T+5.5m): Carbon spends +$0.20 new, upstream settles delayed +4.10% + new +2.00% = +6.10% 5h & +1.525% wk
+  const finalPools = mkPools(68.1, 42.025);
+  tracker.updatePools({
+    endpointId: 'local',
+    accountScope: 'partial@example.com',
+    quotaPoolsMap: finalPools,
+    poolCycleStats: mkStats(3.81, 6, T0 + 330_000),
+    runningPoolKeys: new Set(['Gemini']),
+    quotaFetchedAtMs: T0 + 330_000,
+    nowMs: T0 + 330_000,
+  });
+
+  const st5hEnd = tracker._buckets.get('local::partial@example.com::Gemini::5h');
+  const stWkEnd = tracker._buckets.get('local::partial@example.com::Gemini::weekly');
+  assert.equal(st5hEnd.pendingCostUsd, 0, 'all carried-forward pending cost cleanly settled');
+  assert.equal(st5hEnd.externalUsedPct, 0, '5h does not misclassify delayed batch as external_usage');
+  assert.equal(st5hEnd.hasExternalUsage, false);
+  assert.equal(stWkEnd.externalUsedPct, 0, 'weekly does not misclassify delayed batch as external_usage');
+  assert.equal(stWkEnd.hasExternalUsage, false);
+
+  const carbonFinal = finalPools.get('Gemini').rateEstimate?.models?.find((m) => m.model === 'Gemini 4 Carbon');
+  assert.ok(carbonFinal, 'Carbon row present');
+  assert.equal(carbonFinal.samples, 3, 'cleanly records 3rd sample after carry-forward pairing');
+  assert.equal(Boolean(carbonFinal.isPreliminary), false);
+  assert.equal(carbonFinal.multiplier, 3);
+  assert.equal(carbonFinal.eqFull5hUsd, 10);
+  assert.equal(carbonFinal.eqFullWeeklyUsd, 40);
+
+  // Even when weekly has 3 samples while 5h has 2 samples (e.g. after 5h lease jump), 5h eqFull5hUsd stays visible
+  st5hEnd.modelRates['Gemini 4 Carbon'].rateWindow = [10.0, 10.0];
+  st5hEnd.modelRates['Gemini 4 Carbon'].rateSamples = 2;
+  const staggeredPools = mkPools(68.1, 42.025);
+  tracker.updatePools({
+    endpointId: 'local',
+    accountScope: 'partial@example.com',
+    quotaPoolsMap: staggeredPools,
+    poolCycleStats: mkStats(3.81, 6, T0 + 360_000),
+    runningPoolKeys: new Set(['Gemini']),
+    quotaFetchedAtMs: T0 + 360_000,
+    nowMs: T0 + 360_000,
+  });
+  const staggeredCarbon = staggeredPools
+    .get('Gemini')
+    .rateEstimate?.models?.find((m) => m.model === 'Gemini 4 Carbon');
+  assert.equal(staggeredCarbon?.eqFull5hUsd, 10, '5h full-pool estimate remains visible at 2 samples when weekly hits 3');
+  assert.equal(staggeredCarbon?.eqFullWeeklyUsd, 40);
+  assert.equal(staggeredCarbon?.multiplier, 3);
+});

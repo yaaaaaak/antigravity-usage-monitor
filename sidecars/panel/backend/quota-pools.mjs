@@ -315,22 +315,15 @@ export function buildOfficialQuotaPools(officialQuota, clientConfigs = []) {
 
   if (!poolBuilders.has('Carbon') && sampleCarbonCfgQuota) {
     const geminiBuilder = poolBuilders.get('Gemini');
-    const argonBuilder = poolBuilders.get('Argon');
-    const hasBaseline = Boolean(
-      sampleStdGeminiCfgQuota ||
-        sampleArgonCfgQuota ||
-        geminiBuilder?.bucket5h ||
-        geminiBuilder?.bucketWeekly ||
-        argonBuilder?.bucketWeekly
+    const hasGeminiBaseline = Boolean(
+      sampleStdGeminiCfgQuota || geminiBuilder?.bucket5h || geminiBuilder?.bucketWeekly
     );
-    const matchesSharedPool =
+    const matchesSharedGemini =
       quotaFractionsMatch(sampleCarbonCfgQuota, sampleStdGeminiCfgQuota) ||
-      quotaFractionsMatch(sampleCarbonCfgQuota, sampleArgonCfgQuota) ||
       quotaFractionsMatch(sampleCarbonCfgQuota, geminiBuilder?.bucket5h) ||
-      quotaFractionsMatch(sampleCarbonCfgQuota, geminiBuilder?.bucketWeekly) ||
-      quotaFractionsMatch(sampleCarbonCfgQuota, argonBuilder?.bucketWeekly);
+      quotaFractionsMatch(sampleCarbonCfgQuota, geminiBuilder?.bucketWeekly);
 
-    if (hasBaseline && !matchesSharedPool) {
+    if (hasGeminiBaseline && !matchesSharedGemini) {
       const carbonBuilder = ensurePoolBuilder({
         poolKey: 'Carbon',
         poolLabel: 'Gemini 4 Carbon',
