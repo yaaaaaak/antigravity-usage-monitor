@@ -7,9 +7,11 @@
  * 3. 拉取并按端点隔离缓存 `RetrieveUserQuotaSummary` 官方实时配额摘要与 `GetAvailableModels` 模型目录。
  */
 
+import { LOCAL_ENDPOINT_ID } from '../shared/window-bridge-protocol.mjs';
 import { lsRuntimeEndpoint } from './config.mjs';
 import {
   getEndpointQuotaCache,
+  getEndpointQuotaLedger,
   getRemoteWindowRpcInvoker,
   markRemoteEndpointPreferTier2,
   shouldRemoteEndpointPreferTier2,
@@ -18,6 +20,8 @@ import { ensureLsEndpointDiscovered } from './ls-discovery.mjs';
 
 const QUOTA_CACHE_TTL_MS = 180_000;
 const QUOTA_RETRY_COOLDOWN_MS = 5_000;
+const QUOTA_SHARED_ANTI_HERD_GAP_MS = 5_000;
+const inFlightQuotaSummaryRequests = new Map();
 const REMOTE_HTTPS_MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 const REMOTE_ALLOWED_LS_METHODS = new Set([
   'GetUserStatus',
@@ -375,12 +379,57 @@ export async function getOfficialQuotaSummary(forceRefresh = false, accountName 
       accountGeneration: qCache.accountGeneration + 1,
       ts: 0,
       lastAttemptTs: 0,
+      walSig: '',
       data: null,
       error: null,
     });
   }
   const generation = qCache.accountGeneration;
   const now = Date.now();
+  const normalizedAccount = String(accountName || '').trim().toLowerCase();
+  const endpointId = endpoint?.isRemote ? String(endpoint.id || 'remote') : LOCAL_ENDPOINT_ID;
+  const sharedCacheKey = normalizedAccount ? `${endpointId}::${normalizedAccount}` : '';
+  const quotaLedger =
+    sharedCacheKey && lsRuntimeEndpoint.addr !== 'test.invalid'
+      ? getEndpointQuotaLedger(endpoint)
+      : null;
+
+  // 跨进程共享 180s 官方配额缓存：
+  // 1. 若同伴进程刚强刷导致 WAL 变化，或本进程内存缓存未命中/过期，先从 SQLite 读取最新快照；
+  // 2. 命中有效且未过期的共享快照时直接回填内存，保证多窗口使用同一 fetchedAtMs 与数据视图。
+  if (!forceRefresh && quotaLedger) {
+    try {
+      const curWalSig = quotaLedger.getSqliteWalSig();
+      const memValid = Boolean(qCache.data && now - qCache.ts < QUOTA_CACHE_TTL_MS);
+      const peerMayHaveUpdated = Boolean(curWalSig && curWalSig !== qCache.walSig);
+      if (!memValid || peerMayHaveUpdated) {
+        const shared = quotaLedger.readSharedQuotaCache(sharedCacheKey);
+        qCache.walSig = curWalSig;
+        if (
+          shared &&
+          shared.data &&
+          shared.fetchedAtMs > 0 &&
+          now - shared.fetchedAtMs < QUOTA_CACHE_TTL_MS &&
+          shared.fetchedAtMs >= (qCache.ts || 0)
+        ) {
+          qCache.ts = shared.fetchedAtMs;
+          qCache.data = shared.data;
+          qCache.error = null;
+          return {
+            data: qCache.data,
+            fetchedAtMs: qCache.ts,
+            isStale: false,
+            refreshFailed: false,
+            error: null,
+            fromCache: true,
+          };
+        }
+      }
+    } catch {
+      // 共享缓存读取失败时静默降级为进程内缓存 + 上游直连
+    }
+  }
+
   if (!forceRefresh && qCache.data && now - qCache.ts < QUOTA_CACHE_TTL_MS) {
     return {
       data: qCache.data,
@@ -407,47 +456,84 @@ export async function getOfficialQuotaSummary(forceRefresh = false, accountName 
     };
   }
 
-  qCache.lastAttemptTs = now;
-  try {
-    const res = await callLsRpc(
-      'RetrieveUserQuotaSummary',
-      { forceRefresh: Boolean(forceRefresh) },
-      6000,
-      endpoint
-    );
-    const { userStatus } = await callLsRpc('GetUserStatus', {}, 2500, endpoint);
-    if ((userStatus?.email || userStatus?.name || '') !== accountName) return {};
-    if (generation !== qCache.accountGeneration) return {};
-    const payload = res?.response !== undefined ? res.response : res;
-    if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-      const normalized =
-        Array.isArray(payload.groups) || Array.isArray(payload.buckets)
-          ? payload
-          : { ...payload, groups: [] };
-      qCache.ts = now;
-      qCache.data = normalized;
-      qCache.error = null;
-      return {
-        data: normalized,
-        fetchedAtMs: now,
-        isStale: false,
-        refreshFailed: false,
-        error: null,
-        fromCache: false,
-      };
-    }
-    qCache.error = 'Quota summary empty';
-  } catch (err) {
-    if (generation !== qCache.accountGeneration) return {};
-    console.error(`RetrieveUserQuotaSummary failed: ${err.message}`);
-    qCache.error = err.message;
+  const inFlightKey = `${endpointId}::${normalizedAccount}::${generation}::${forceRefresh ? '1' : '0'}`;
+  const existingInFlight = inFlightQuotaSummaryRequests.get(inFlightKey);
+  if (existingInFlight) {
+    return existingInFlight;
   }
-  return {
-    data: qCache.data,
-    fetchedAtMs: qCache.ts || 0,
-    isStale: Boolean(qCache.data),
-    refreshFailed: true,
-    error: qCache.error || 'Quota RPC unavailable',
-    fromCache: false,
-  };
+
+  qCache.lastAttemptTs = now;
+  const pendingPromise = (async () => {
+    try {
+      const res = await callLsRpc(
+        'RetrieveUserQuotaSummary',
+        { forceRefresh: Boolean(forceRefresh) },
+        6000,
+        endpoint
+      );
+      const { userStatus } = await callLsRpc('GetUserStatus', {}, 2500, endpoint);
+      if ((userStatus?.email || userStatus?.name || '') !== accountName) return {};
+      if (generation !== qCache.accountGeneration) return {};
+      const payload = res?.response !== undefined ? res.response : res;
+      if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+        const normalized =
+          Array.isArray(payload.groups) || Array.isArray(payload.buckets)
+            ? payload
+            : { ...payload, groups: [] };
+        let finalTs = Date.now();
+        let finalData = normalized;
+        let adoptedFromPeer = false;
+
+        if (quotaLedger) {
+          try {
+            const writeRes = quotaLedger.writeSharedQuotaCache({
+              cacheKey: sharedCacheKey,
+              fetchedAtMs: finalTs,
+              data: normalized,
+              minFreshGapMs: QUOTA_SHARED_ANTI_HERD_GAP_MS,
+              forceOverwrite: Boolean(forceRefresh),
+            });
+            qCache.walSig = quotaLedger.getSqliteWalSig();
+            if (!writeRes?.written && writeRes?.existing?.data && writeRes.existing.fetchedAtMs > 0) {
+              finalTs = writeRes.existing.fetchedAtMs;
+              finalData = writeRes.existing.data;
+              adoptedFromPeer = true;
+            }
+          } catch {
+            // 共享缓存写回失败不影响当前内存结果返回
+          }
+        }
+
+        qCache.ts = finalTs;
+        qCache.data = finalData;
+        qCache.error = null;
+        return {
+          data: finalData,
+          fetchedAtMs: finalTs,
+          isStale: false,
+          refreshFailed: false,
+          error: null,
+          fromCache: adoptedFromPeer,
+        };
+      }
+      qCache.error = 'Quota summary empty';
+    } catch (err) {
+      if (generation !== qCache.accountGeneration) return {};
+      console.error(`RetrieveUserQuotaSummary failed: ${err.message}`);
+      qCache.error = err.message;
+    }
+    return {
+      data: qCache.data,
+      fetchedAtMs: qCache.ts || 0,
+      isStale: Boolean(qCache.data),
+      refreshFailed: true,
+      error: qCache.error || 'Quota RPC unavailable',
+      fromCache: false,
+    };
+  })().finally(() => {
+    inFlightQuotaSummaryRequests.delete(inFlightKey);
+  });
+
+  inFlightQuotaSummaryRequests.set(inFlightKey, pendingPromise);
+  return pendingPromise;
 }

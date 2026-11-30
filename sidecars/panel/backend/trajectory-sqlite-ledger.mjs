@@ -23,10 +23,11 @@ import {
   isSqliteBusyError,
 } from './sqlite-client.mjs';
 
-export const LEDGER_SCHEMA_VERSION = '1';
+export const LEDGER_SCHEMA_VERSION = '2';
 const TSL_BUSY_TIMEOUT_WRITE_MS = 3000;
 const TSL_BUSY_TIMEOUT_READ_MS = 1500;
 const TSL_MAX_BUSY_ATTEMPTS = 3;
+const TSL_QUOTA_OBS_MAX_ENTRIES = 500;
 
 const TSL_FLAG_COMPACTION = 1 << 0;
 const TSL_FLAG_IMAGE_GEN = 1 << 1;
@@ -413,11 +414,45 @@ function tslEnsureSchema(db) {
       detail_json TEXT,
       PRIMARY KEY (cascade_id, pos)
     );
+    CREATE TABLE IF NOT EXISTS quota_bucket_state (
+      bucket_key TEXT PRIMARY KEY,
+      state_json TEXT NOT NULL,
+      updated_at_ms INTEGER NOT NULL DEFAULT 0,
+      state_seq INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS quota_shared_cache (
+      cache_key TEXT PRIMARY KEY,
+      fetched_at_ms INTEGER NOT NULL DEFAULT 0,
+      payload_json TEXT NOT NULL,
+      error_text TEXT,
+      updated_at_ms INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS quota_observations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts_ms INTEGER NOT NULL,
+      ts_iso TEXT NOT NULL,
+      bucket_key TEXT NOT NULL,
+      pool_key TEXT NOT NULL,
+      win TEXT NOT NULL,
+      event_kind TEXT NOT NULL,
+      used_pct REAL NOT NULL,
+      delta_used_pct REAL NOT NULL,
+      cycle_cost_usd REAL NOT NULL,
+      delta_cost_usd REAL NOT NULL,
+      expected_pct REAL NOT NULL,
+      excess_pct REAL NOT NULL,
+      rate_pct_per_usd REAL,
+      reserved_pct REAL NOT NULL,
+      leases INTEGER NOT NULL,
+      sess_10m INTEGER NOT NULL,
+      cost_10m REAL NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_quota_obs_ts ON quota_observations(ts_ms);
   `);
   const verRow = db
     .prepare("SELECT value FROM ledger_meta WHERE key = 'schema_version'")
     .get();
-  if (!verRow) {
+  if (!verRow || Number(verRow.value || 0) < Number(LEDGER_SCHEMA_VERSION)) {
     db.prepare("INSERT OR REPLACE INTO ledger_meta (key, value) VALUES ('schema_version', ?)").run(
       LEDGER_SCHEMA_VERSION
     );
@@ -461,12 +496,14 @@ function tslArchiveLegacyJsonToBak(legacyJsonPath) {
  * @param {{
  *   sqliteFilePath: string,
  *   legacyJsonPath?: string,
+ *   legacyQuotaStatePath?: string,
  *   loadJsonFn?: (filePath: string, fallback: any) => any,
  * }} options
  */
 export function createTrajectorySqliteLedger({
   sqliteFilePath,
   legacyJsonPath = '',
+  legacyQuotaStatePath = '',
   loadJsonFn = null,
 }) {
   const internString = tslCreateInternPool();
@@ -475,9 +512,193 @@ export function createTrajectorySqliteLedger({
   let localEpoch = 1;
   let localWriteSeq = 0;
   let lastSeenWalSig = '';
+  let quotaSchemaReady = false;
 
   function refreshWalSigAfterOwnWrite() {
     lastSeenWalSig = computeSqliteWalSig(sqliteFilePath).sig;
+  }
+
+  function insertQuotaObservationRow(stmt, obs) {
+    const tsMs = Number.isFinite(Number(obs?.tsMs))
+      ? Math.floor(Number(obs.tsMs))
+      : obs?.ts
+        ? Date.parse(obs.ts) || Date.now()
+        : Date.now();
+    const tsIso = typeof obs?.ts === 'string' && obs.ts ? obs.ts : new Date(tsMs).toISOString();
+    const rateVal =
+      obs?.rate !== undefined && obs?.rate !== null && Number.isFinite(Number(obs.rate))
+        ? Number(obs.rate)
+        : null;
+    stmt.run(
+      tsMs,
+      tsIso,
+      String(obs?.bucketKey || ''),
+      String(obs?.pool || ''),
+      String(obs?.win || ''),
+      String(obs?.event || 'idle'),
+      Number(obs?.usedPct || 0),
+      Number(obs?.dUsed || 0),
+      Number(obs?.costUsd || 0),
+      Number(obs?.dCost || 0),
+      Number(obs?.expPct || 0),
+      Number(obs?.excessPct || 0),
+      rateVal,
+      Number(obs?.rsvPct || 0),
+      Math.max(0, Math.floor(Number(obs?.leases) || 0)),
+      Math.max(0, Math.floor(Number(obs?.sess10m) || 0)),
+      Number(obs?.cost10m || 0)
+    );
+  }
+
+  function mapQuotaObservationRow(row) {
+    return {
+      ts: row.ts_iso || new Date(Number(row.ts_ms || 0)).toISOString(),
+      pool: row.pool_key || '',
+      win: row.win || '',
+      event: row.event_kind || 'idle',
+      usedPct: Number(row.used_pct || 0),
+      dUsed: Number(row.delta_used_pct || 0),
+      costUsd: Number(row.cycle_cost_usd || 0),
+      dCost: Number(row.delta_cost_usd || 0),
+      expPct: Number(row.expected_pct || 0),
+      excessPct: Number(row.excess_pct || 0),
+      rate: row.rate_pct_per_usd !== null && row.rate_pct_per_usd !== undefined
+        ? Number(row.rate_pct_per_usd)
+        : null,
+      rsvPct: Number(row.reserved_pct || 0),
+      leases: Number(row.leases || 0),
+      sess10m: Number(row.sess_10m || 0),
+      cost10m: Number(row.cost_10m || 0),
+    };
+  }
+
+  function ensureQuotaSchemaAndMigrateCore() {
+    const hasLegacyQuotaOnDisk = Boolean(
+      legacyQuotaStatePath &&
+        typeof loadJsonFn === 'function' &&
+        existsSync(legacyQuotaStatePath)
+    );
+    const dbExists = existsSync(sqliteFilePath);
+    if (quotaSchemaReady && !hasLegacyQuotaOnDisk && dbExists) {
+      return;
+    }
+
+    if (dbExists && !hasLegacyQuotaOnDisk) {
+      let alreadyV2 = false;
+      tslWithSqliteConnection(sqliteFilePath, { readOnly: true }, (db) => {
+        const ver = tslReadMetaInt(db, 'schema_version', 1);
+        if (ver >= Number(LEDGER_SCHEMA_VERSION)) {
+          alreadyV2 = true;
+        }
+      });
+      if (alreadyV2) {
+        quotaSchemaReady = true;
+        return;
+      }
+    }
+
+    let shouldArchiveLegacyQuota = false;
+    const bakQuotaPath = legacyQuotaStatePath ? `${legacyQuotaStatePath}.bak` : '';
+    tslWithSqliteConnection(sqliteFilePath, { readOnly: false }, (db) => {
+      tslEnsureSchema(db);
+      const migRow = db
+        .prepare("SELECT value FROM ledger_meta WHERE key = 'migrated_legacy_quota_json'")
+        .get();
+      if (migRow?.value === '1') {
+        if (hasLegacyQuotaOnDisk) {
+          shouldArchiveLegacyQuota = true;
+        }
+        return;
+      }
+
+      let rawQuota = null;
+      if (typeof loadJsonFn === 'function') {
+        if (hasLegacyQuotaOnDisk) {
+          rawQuota = loadJsonFn(legacyQuotaStatePath, null);
+        } else if (!dbExists && bakQuotaPath && existsSync(bakQuotaPath)) {
+          rawQuota = loadJsonFn(bakQuotaPath, null);
+        }
+      }
+
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const migInTx = db
+          .prepare("SELECT value FROM ledger_meta WHERE key = 'migrated_legacy_quota_json'")
+          .get();
+        if (migInTx?.value !== '1') {
+          const nowMs = Date.now();
+          if (rawQuota && isPlainObject(rawQuota)) {
+            const rawVersion = Number(rawQuota.version) || 1;
+            if (rawQuota.buckets && isPlainObject(rawQuota.buckets)) {
+              const insBucket = db.prepare(`
+                INSERT OR IGNORE INTO quota_bucket_state (bucket_key, state_json, updated_at_ms, state_seq)
+                VALUES (?, ?, ?, 1)
+              `);
+              for (const [bKey, bVal] of Object.entries(rawQuota.buckets)) {
+                if (!bKey || !isPlainObject(bVal)) continue;
+                const payload = rawVersion !== 2 ? { ...bVal, _schemaVersion: rawVersion } : bVal;
+                insBucket.run(String(bKey), JSON.stringify(payload), nowMs);
+              }
+            }
+            if (Array.isArray(rawQuota.events) && rawQuota.events.length > 0) {
+              const cntRow = db.prepare('SELECT COUNT(*) AS cnt FROM quota_observations').get();
+              if (Number(cntRow?.cnt || 0) === 0) {
+                const insObs = db.prepare(`
+                  INSERT INTO quota_observations (
+                    ts_ms, ts_iso, bucket_key, pool_key, win, event_kind,
+                    used_pct, delta_used_pct, cycle_cost_usd, delta_cost_usd,
+                    expected_pct, excess_pct, rate_pct_per_usd, reserved_pct,
+                    leases, sess_10m, cost_10m
+                  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                `);
+                const recent = rawQuota.events
+                  .filter((e) => e && typeof e === 'object' && typeof e.ts === 'string')
+                  .slice(-TSL_QUOTA_OBS_MAX_ENTRIES);
+                for (const ev of recent) {
+                  insertQuotaObservationRow(insObs, ev);
+                }
+              }
+            }
+          }
+          db.prepare(
+            "INSERT OR REPLACE INTO ledger_meta (key, value) VALUES ('migrated_legacy_quota_json', '1')"
+          ).run();
+        }
+        db.exec('COMMIT');
+        if (hasLegacyQuotaOnDisk) {
+          shouldArchiveLegacyQuota = true;
+        }
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // Ignore rollback error
+        }
+        throw err;
+      }
+    });
+
+    if (shouldArchiveLegacyQuota && legacyQuotaStatePath) {
+      tslArchiveLegacyJsonToBak(legacyQuotaStatePath);
+    }
+    quotaSchemaReady = true;
+  }
+
+  function ensureQuotaSchemaAndMigrateIfNeeded() {
+    try {
+      ensureQuotaSchemaAndMigrateCore();
+    } catch (err) {
+      if (!isSqliteCorruptError(err)) {
+        throw err;
+      }
+      quotaSchemaReady = false;
+      persistedByLower.clear();
+      const quarantined = tslQuarantineCorruptDbFiles(sqliteFilePath);
+      console.error(
+        `Quarantined corrupt SQLite trajectory ledger (${quarantined || sqliteFilePath}): ${err.message}`
+      );
+      ensureQuotaSchemaAndMigrateCore();
+    }
   }
 
   function normalizeLegacyEntriesForMigration(rawLoaded) {
@@ -597,6 +818,7 @@ export function createTrajectorySqliteLedger({
       }
     }
 
+    ensureQuotaSchemaAndMigrateCore();
     return hydrateAllSlimFromDb();
   }
 
@@ -612,6 +834,7 @@ export function createTrajectorySqliteLedger({
       if (!isSqliteCorruptError(err)) {
         throw err;
       }
+      quotaSchemaReady = false;
       persistedByLower.clear();
       const quarantined = tslQuarantineCorruptDbFiles(sqliteFilePath);
       console.error(
@@ -1045,6 +1268,389 @@ export function createTrajectorySqliteLedger({
     return { changed: true, fullReset: false, updatedEntries };
   }
 
+  function getSqliteWalSig() {
+    return computeSqliteWalSig(sqliteFilePath).sig || '';
+  }
+
+  function readSharedQuotaCache(cacheKey) {
+    if (!cacheKey) return null;
+    ensureQuotaSchemaAndMigrateIfNeeded();
+    if (!existsSync(sqliteFilePath)) return null;
+    return tslWithSqliteConnection(sqliteFilePath, { readOnly: true }, (db) => {
+      const row = db
+        .prepare(
+          'SELECT cache_key, fetched_at_ms, payload_json, error_text, updated_at_ms FROM quota_shared_cache WHERE cache_key = ?'
+        )
+        .get(String(cacheKey));
+      if (!row) return null;
+      let parsedData = null;
+      try {
+        parsedData = row.payload_json ? JSON.parse(row.payload_json) : null;
+      } catch {
+        parsedData = null;
+      }
+      return {
+        cacheKey: row.cache_key,
+        fetchedAtMs: Number(row.fetched_at_ms || 0),
+        data: parsedData && typeof parsedData === 'object' ? parsedData : null,
+        errorText: row.error_text || null,
+        updatedAtMs: Number(row.updated_at_ms || 0),
+      };
+    });
+  }
+
+  function writeSharedQuotaCache({
+    cacheKey,
+    fetchedAtMs = 0,
+    data = null,
+    errorText = null,
+    minFreshGapMs = 0,
+    forceOverwrite = false,
+  } = {}) {
+    if (!cacheKey || !data || typeof data !== 'object') {
+      return { written: false, existing: null };
+    }
+    ensureQuotaSchemaAndMigrateIfNeeded();
+    const safeFetchedAt = Math.max(0, Math.floor(Number(fetchedAtMs) || Date.now()));
+    const safeMinGap = Math.max(0, Math.floor(Number(minFreshGapMs) || 0));
+    const nowMs = Date.now();
+    return tslWithSqliteConnection(sqliteFilePath, { readOnly: false }, (db) => {
+      tslEnsureSchema(db);
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const existingRow = db
+          .prepare(
+            'SELECT cache_key, fetched_at_ms, payload_json, error_text, updated_at_ms FROM quota_shared_cache WHERE cache_key = ?'
+          )
+          .get(String(cacheKey));
+        if (!forceOverwrite && existingRow && Number(existingRow.fetched_at_ms || 0) > 0) {
+          const prevTs = Number(existingRow.fetched_at_ms || 0);
+          let prevData = null;
+          try {
+            prevData = existingRow.payload_json ? JSON.parse(existingRow.payload_json) : null;
+          } catch {
+            prevData = null;
+          }
+          const isOlder = safeFetchedAt < prevTs;
+          const isWithinAntiHerdGap = safeMinGap > 0 && safeFetchedAt - prevTs < safeMinGap;
+          if (prevData && typeof prevData === 'object' && (isOlder || isWithinAntiHerdGap)) {
+            db.exec('COMMIT');
+            return {
+              written: false,
+              existing: {
+                cacheKey: existingRow.cache_key,
+                fetchedAtMs: prevTs,
+                data: prevData,
+                errorText: existingRow.error_text || null,
+                updatedAtMs: Number(existingRow.updated_at_ms || 0),
+              },
+            };
+          }
+        }
+        db.prepare(`
+          INSERT OR REPLACE INTO quota_shared_cache (
+            cache_key, fetched_at_ms, payload_json, error_text, updated_at_ms
+          ) VALUES (?, ?, ?, ?, ?)
+        `).run(
+          String(cacheKey),
+          safeFetchedAt,
+          JSON.stringify(data),
+          errorText ? String(errorText) : null,
+          nowMs
+        );
+        db.exec('COMMIT');
+        return {
+          written: true,
+          fetchedAtMs: safeFetchedAt,
+          data,
+        };
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // Ignore rollback error
+        }
+        throw err;
+      }
+    });
+  }
+
+  function clearSharedQuotaCache(cacheKeyPrefix = '') {
+    if (!existsSync(sqliteFilePath)) return true;
+    ensureQuotaSchemaAndMigrateIfNeeded();
+    tslWithSqliteConnection(sqliteFilePath, { readOnly: false }, (db) => {
+      tslEnsureSchema(db);
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        if (cacheKeyPrefix) {
+          db.prepare('DELETE FROM quota_shared_cache WHERE cache_key LIKE ?').run(
+            `${String(cacheKeyPrefix)}%`
+          );
+        } else {
+          db.prepare('DELETE FROM quota_shared_cache').run();
+        }
+        db.exec('COMMIT');
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // Ignore rollback error
+        }
+        throw err;
+      }
+    });
+    return true;
+  }
+
+  function readQuotaBucketStates(keyPrefix = '') {
+    ensureQuotaSchemaAndMigrateIfNeeded();
+    if (!existsSync(sqliteFilePath)) {
+      return { buckets: [], maxStateSeq: 0, walSig: '' };
+    }
+    const walSig = computeSqliteWalSig(sqliteFilePath).sig || '';
+    return tslWithSqliteConnection(sqliteFilePath, { readOnly: true }, (db) => {
+      const rows = keyPrefix
+        ? db
+            .prepare(
+              'SELECT bucket_key, state_json, updated_at_ms, state_seq FROM quota_bucket_state WHERE bucket_key LIKE ?'
+            )
+            .all(`${String(keyPrefix)}%`)
+        : db
+            .prepare('SELECT bucket_key, state_json, updated_at_ms, state_seq FROM quota_bucket_state')
+            .all();
+      let maxStateSeq = 0;
+      const buckets = [];
+      for (const row of rows) {
+        const seq = Number(row.state_seq || 0);
+        if (seq > maxStateSeq) maxStateSeq = seq;
+        let state = null;
+        let corrupt = false;
+        try {
+          const parsed = JSON.parse(row.state_json);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            state = parsed;
+          } else {
+            corrupt = true;
+          }
+        } catch {
+          corrupt = true;
+        }
+        buckets.push({
+          bucketKey: row.bucket_key,
+          state,
+          corrupt,
+          updatedAtMs: Number(row.updated_at_ms || 0),
+          stateSeq: seq,
+        });
+      }
+      return { buckets, maxStateSeq, walSig };
+    });
+  }
+
+  function readQuotaObservations(limit = TSL_QUOTA_OBS_MAX_ENTRIES, keyPrefix = '') {
+    ensureQuotaSchemaAndMigrateIfNeeded();
+    if (!existsSync(sqliteFilePath)) return [];
+    const safeLimit = Math.max(1, Math.min(TSL_QUOTA_OBS_MAX_ENTRIES, Math.floor(Number(limit) || TSL_QUOTA_OBS_MAX_ENTRIES)));
+    return tslWithSqliteConnection(sqliteFilePath, { readOnly: true }, (db) => {
+      const rows = keyPrefix
+        ? db
+            .prepare(
+              `SELECT ts_ms, ts_iso, bucket_key, pool_key, win, event_kind,
+                      used_pct, delta_used_pct, cycle_cost_usd, delta_cost_usd,
+                      expected_pct, excess_pct, rate_pct_per_usd, reserved_pct,
+                      leases, sess_10m, cost_10m
+               FROM quota_observations
+               WHERE bucket_key LIKE ?
+               ORDER BY id DESC
+               LIMIT ?`
+            )
+            .all(`${String(keyPrefix)}%`, safeLimit)
+        : db
+            .prepare(
+              `SELECT ts_ms, ts_iso, bucket_key, pool_key, win, event_kind,
+                      used_pct, delta_used_pct, cycle_cost_usd, delta_cost_usd,
+                      expected_pct, excess_pct, rate_pct_per_usd, reserved_pct,
+                      leases, sess_10m, cost_10m
+               FROM quota_observations
+               ORDER BY id DESC
+               LIMIT ?`
+            )
+            .all(safeLimit);
+      rows.reverse();
+      return rows.map(mapQuotaObservationRow);
+    });
+  }
+
+  function transactQuotaState(fn) {
+    if (typeof fn !== 'function') return null;
+    ensureQuotaSchemaAndMigrateIfNeeded();
+    return tslWithSqliteConnection(sqliteFilePath, { readOnly: false }, (db) => {
+      tslEnsureSchema(db);
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const selBucket = db.prepare(
+          'SELECT bucket_key, state_json, updated_at_ms, state_seq FROM quota_bucket_state WHERE bucket_key = ?'
+        );
+        const upBucket = db.prepare(`
+          INSERT OR REPLACE INTO quota_bucket_state (bucket_key, state_json, updated_at_ms, state_seq)
+          VALUES (?, ?, ?, ?)
+        `);
+        const insObs = db.prepare(`
+          INSERT INTO quota_observations (
+            ts_ms, ts_iso, bucket_key, pool_key, win, event_kind,
+            used_pct, delta_used_pct, cycle_cost_usd, delta_cost_usd,
+            expected_pct, excess_pct, rate_pct_per_usd, reserved_pct,
+            leases, sess_10m, cost_10m
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        const seqCache = new Map();
+        let insertedObsCount = 0;
+
+        const tx = {
+          getBucket(bucketKey) {
+            const row = selBucket.get(String(bucketKey));
+            if (!row) return null;
+            const seq = Number(row.state_seq || 0);
+            seqCache.set(String(bucketKey), seq);
+            try {
+              const parsed = JSON.parse(row.state_json);
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                return {
+                  bucketKey: row.bucket_key,
+                  state: parsed,
+                  corrupt: false,
+                  updatedAtMs: Number(row.updated_at_ms || 0),
+                  stateSeq: seq,
+                };
+              }
+            } catch {
+              // Corrupt JSON row
+            }
+            return {
+              bucketKey: row.bucket_key,
+              state: null,
+              corrupt: true,
+              updatedAtMs: Number(row.updated_at_ms || 0),
+              stateSeq: seq,
+            };
+          },
+          putBucket(bucketKey, stateObj, nowMs = Date.now()) {
+            const k = String(bucketKey);
+            let prevSeq = seqCache.get(k);
+            if (prevSeq === undefined) {
+              const row = selBucket.get(k);
+              prevSeq = Number(row?.state_seq || 0);
+            }
+            const nextSeq = prevSeq + 1;
+            seqCache.set(k, nextSeq);
+            upBucket.run(k, JSON.stringify(stateObj), Math.floor(Number(nowMs) || Date.now()), nextSeq);
+            return nextSeq;
+          },
+          appendObservation(obs) {
+            insertQuotaObservationRow(insObs, obs);
+            insertedObsCount += 1;
+          },
+        };
+
+        const result = fn(tx);
+        if (insertedObsCount > 0) {
+          db.prepare(
+            `DELETE FROM quota_observations
+             WHERE id <= (SELECT id FROM quota_observations ORDER BY id DESC LIMIT 1 OFFSET ?)`
+          ).run(TSL_QUOTA_OBS_MAX_ENTRIES);
+        }
+        db.exec('COMMIT');
+        return result;
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // Ignore rollback error
+        }
+        throw err;
+      }
+    });
+  }
+
+  function rebaselineQuotaBucketsOnRebuild(keyPrefix = '') {
+    if (!existsSync(sqliteFilePath)) return true;
+    ensureQuotaSchemaAndMigrateIfNeeded();
+    const nowMs = Date.now();
+    tslWithSqliteConnection(sqliteFilePath, { readOnly: false }, (db) => {
+      tslEnsureSchema(db);
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const rows = keyPrefix
+          ? db
+              .prepare(
+                'SELECT bucket_key, state_json, state_seq FROM quota_bucket_state WHERE bucket_key LIKE ?'
+              )
+              .all(`${String(keyPrefix)}%`)
+          : db.prepare('SELECT bucket_key, state_json, state_seq FROM quota_bucket_state').all();
+        const upBucket = db.prepare(`
+          INSERT OR REPLACE INTO quota_bucket_state (bucket_key, state_json, updated_at_ms, state_seq)
+          VALUES (?, ?, ?, ?)
+        `);
+        const delBucket = db.prepare('DELETE FROM quota_bucket_state WHERE bucket_key = ?');
+
+        for (const row of rows) {
+          let parsed = null;
+          try {
+            const obj = JSON.parse(row.state_json);
+            if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+              parsed = obj;
+            }
+          } catch {
+            parsed = null;
+          }
+          if (!parsed) {
+            delBucket.run(row.bucket_key);
+            continue;
+          }
+          const rebaselined = {
+            ...parsed,
+            lastQuotaTs: 0,
+            lastOfficialUsedPct: null,
+            lastCycleCostUsd: 0,
+            lastCycleCalls: 0,
+            lastPricedTokens: 0,
+            lastModelCostsUsd: {},
+            lastUnpricedCalls: 0,
+            slopeSamples: [],
+            pendingCostUsd: 0,
+            pendingCostAtMs: 0,
+            pendingCostSinceMs: 0,
+            pendingModelCostsUsd: {},
+            activeLeases: [],
+            pendingDrop: null,
+            lastBounceAtMs: 0,
+            lastRefundAtMs: 0,
+            lastRefundPct: 0,
+            lastRefundHighWaterPct: 0,
+          };
+          upBucket.run(row.bucket_key, JSON.stringify(rebaselined), nowMs, Number(row.state_seq || 0) + 1);
+        }
+
+        if (keyPrefix) {
+          db.prepare('DELETE FROM quota_shared_cache WHERE cache_key LIKE ?').run(
+            `${String(keyPrefix)}%`
+          );
+        } else {
+          db.prepare('DELETE FROM quota_shared_cache').run();
+        }
+        db.exec('COMMIT');
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // Ignore rollback error
+        }
+        throw err;
+      }
+    });
+    return true;
+  }
+
   return {
     sqliteFilePath,
     internString,
@@ -1053,5 +1659,13 @@ export function createTrajectorySqliteLedger({
     flushDeltaBatch,
     syncExternalChangesIfNeeded,
     dehydrateStep: (step) => dehydrateStepForColdMemory(step, internString),
+    getSqliteWalSig,
+    readSharedQuotaCache,
+    writeSharedQuotaCache,
+    clearSharedQuotaCache,
+    readQuotaBucketStates,
+    readQuotaObservations,
+    transactQuotaState,
+    rebaselineQuotaBucketsOnRebuild,
   };
 }

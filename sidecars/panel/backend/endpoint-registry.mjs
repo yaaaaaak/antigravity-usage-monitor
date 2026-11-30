@@ -20,6 +20,7 @@ import {
   getCachedTrajectoryEntryByLower,
   getHydratedTrajectory,
   getHydratedTrajectoryEntryByLower,
+  getLocalQuotaSqliteLedger,
   hasPendingTrajectoryCacheSave,
   listCachedTrajectoryEntries,
   loadJson,
@@ -28,6 +29,7 @@ import {
   quotaSummaryCache,
   removeCachedTrajectory,
   setCachedTrajectory,
+  syncLocalTrajectoryExternalChangesNow,
 } from './config.mjs';
 import { createTrajectoryCacheStore } from './trajectory-cache-store.mjs';
 
@@ -330,8 +332,28 @@ export function getEndpointCacheStore(endpointOrId = null) {
     hasPendingTrajectoryCacheSave,
     persistTrajectoryCacheIfNeeded,
     flushTrajectoryCacheNow,
+    syncExternalChangesNow: syncLocalTrajectoryExternalChangesNow,
+    getSqliteLedger: getLocalQuotaSqliteLedger,
     clearCache: clearRuntimeCaches,
   };
+}
+
+/**
+ * 返回目标端点对应的 SQLite 配额账本控制器（若当前环境不支持 SQLite 或为临时远端端点，返回 `null`）。
+ *
+ * @param {object|string|null} [endpointOrId=null]
+ */
+export function getEndpointQuotaLedger(endpointOrId = null) {
+  const ep =
+    typeof endpointOrId === 'string'
+      ? getRegisteredRemoteEndpoint(endpointOrId)
+      : endpointOrId && typeof endpointOrId === 'object' && endpointOrId.isRemote
+        ? endpointOrId
+        : null;
+  if (ep?.store && typeof ep.store.getSqliteLedger === 'function') {
+    return ep.store.getSqliteLedger() || null;
+  }
+  return getLocalQuotaSqliteLedger() || null;
 }
 
 /**
@@ -371,6 +393,7 @@ export function clearRemoteEndpointCaches(endpointId, options = {}) {
   ep.contextModelCatalog = null;
   ep.quotaSummaryCache.ts = 0;
   ep.quotaSummaryCache.lastAttemptTs = 0;
+  ep.quotaSummaryCache.walSig = '';
   ep.quotaSummaryCache.accountName = '';
   ep.quotaSummaryCache.accountGeneration += 1;
   ep.quotaSummaryCache.data = null;

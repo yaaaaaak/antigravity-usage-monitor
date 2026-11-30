@@ -356,6 +356,7 @@ const isUnscopedHostTestRunner = Boolean(
 const localTrajectoryCacheStore = createTrajectoryCacheStore({
   cacheFilePath: isUnscopedHostTestRunner ? '' : CACHE_FILE,
   sqliteFilePath: isUnscopedHostTestRunner ? '' : TRAJECTORY_DB_FILE,
+  legacyQuotaStatePath: isUnscopedHostTestRunner ? '' : QUOTA_RESERVATION_STATE_FILE,
   loadJsonFn: loadJson,
   writeCacheFn: (targetPath, dataObj) => saveJson(targetPath, dataObj),
   shouldBypassThrottleFn: (allowThrottleInTest) =>
@@ -365,6 +366,14 @@ const localTrajectoryCacheStore = createTrajectoryCacheStore({
 
 export function getLocalTrajectoryCacheStore() {
   return localTrajectoryCacheStore;
+}
+
+export function syncLocalTrajectoryExternalChangesNow() {
+  return localTrajectoryCacheStore.syncExternalChangesNow();
+}
+
+export function getLocalQuotaSqliteLedger() {
+  return localTrajectoryCacheStore.getSqliteLedger();
 }
 
 export function getCachedTrajectory(cascadeId) {
@@ -466,6 +475,7 @@ export function clearRuntimeCaches(options = {}) {
   localSummaryMemo.byRootsKey.clear();
   quotaSummaryCache.ts = 0;
   quotaSummaryCache.lastAttemptTs = 0;
+  quotaSummaryCache.walSig = '';
   quotaSummaryCache.accountName = '';
   quotaSummaryCache.accountGeneration += 1;
   quotaSummaryCache.data = null;

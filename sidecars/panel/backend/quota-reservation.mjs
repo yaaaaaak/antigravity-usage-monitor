@@ -16,6 +16,7 @@ import {
   lsRuntimeEndpoint,
   saveJson,
 } from './config.mjs';
+import { getEndpointQuotaLedger } from './endpoint-registry.mjs';
 
 export const QR_LEASE_TTL_MS = 45 * 60 * 1000;
 export const QR_LEASE_GRACE_MS = 15 * 60 * 1000;
@@ -29,6 +30,7 @@ export const QR_COLD_START_JUMP_PCT = 0.45;
 export const QR_COLD_START_MAX_COST_USD = 0.25;
 export const QR_REFUND_EPSILON_PCT = 0.04;
 export const QR_MIN_DISPLAY_RESERVED_PCT = 0.05;
+export const QR_MIXED_MODEL_RATE_SPREAD_RATIO = 1.5;
 export const QR_IDLE_CONFIRM_REFUND_MS = 5 * 60 * 1000;
 export const QR_REFUND_CONFIRM_WINDOW_MS = 4 * 60 * 1000;
 export const QR_REFUND_CONFIRM_MIN_SAMPLES = 4;
@@ -917,6 +919,9 @@ function qrReconcileExternalUsageBound(st, safeUsed, safeCost, safeModelCosts, n
 
 function qrSanitizePersistedBucket(raw, { preserveRate = true } = {}) {
   if (!raw || typeof raw !== 'object') return null;
+  const effectivePreserveRate =
+    preserveRate &&
+    (raw._schemaVersion === undefined || Number(raw._schemaVersion) === QR_STATE_SCHEMA_VERSION);
   const lastOfficial =
     raw.lastOfficialUsedPct !== undefined &&
     raw.lastOfficialUsedPct !== null &&
@@ -924,19 +929,20 @@ function qrSanitizePersistedBucket(raw, { preserveRate = true } = {}) {
       ? qrClamp(Number(raw.lastOfficialUsedPct), 0, 100)
       : null;
   const rateWindow =
-    preserveRate && Array.isArray(raw.rateWindow)
+    effectivePreserveRate && Array.isArray(raw.rateWindow)
       ? raw.rateWindow
           .map((v) => qrClampRate(Number(v)))
           .filter((v) => v !== null)
           .slice(-QR_RATE_WINDOW_SIZE)
       : [];
-  const rate = preserveRate
+  const rate = effectivePreserveRate
     ? rateWindow.length > 0
       ? qrClampRate(qrComputeMedian(rateWindow))
       : raw.ratePctPerUsd !== undefined && raw.ratePctPerUsd !== null
         ? qrClampRate(Number(raw.ratePctPerUsd))
         : null
     : null;
+  const pendingCostUsd = effectivePreserveRate ? Math.max(0, Number(raw.pendingCostUsd) || 0) : 0;
   return {
     resetTimeMs: Math.max(0, Number(raw.resetTimeMs) || 0),
     lastQuotaTs: Math.max(0, Number(raw.lastQuotaTs) || 0),
@@ -946,28 +952,35 @@ function qrSanitizePersistedBucket(raw, { preserveRate = true } = {}) {
     lastPricedTokens: Math.max(0, Math.floor(Number(raw.lastPricedTokens) || 0)),
     lastModelCostsUsd: qrSanitizeModelCosts(raw.lastModelCostsUsd),
     lastUnpricedCalls: Math.max(0, Number(raw.lastUnpricedCalls) || 0),
-    usdPerMTok: preserveRate ? qrClampUsdPerMTok(raw.usdPerMTok) : null,
-    priorUsdPerMTok: preserveRate
+    usdPerMTok: effectivePreserveRate ? qrClampUsdPerMTok(raw.usdPerMTok) : null,
+    priorUsdPerMTok: effectivePreserveRate
       ? qrClampUsdPerMTok(raw.priorUsdPerMTok ?? raw.usdPerMTok)
       : null,
-    modelUsdPerMTok: qrSanitizeModelDensities(raw.modelUsdPerMTok, { preserveRate }),
+    modelUsdPerMTok: qrSanitizeModelDensities(raw.modelUsdPerMTok, {
+      preserveRate: effectivePreserveRate,
+    }),
     priorModelUsdPerMTok: qrSanitizeModelDensities(
       raw.priorModelUsdPerMTok ?? raw.modelUsdPerMTok,
-      { preserveRate }
+      { preserveRate: effectivePreserveRate }
     ),
-    slopeSamples: preserveRate ? qrSanitizeSlopeSamples(raw.slopeSamples) : [],
-    pendingCostUsd: 0,
-    pendingCostAtMs: 0,
-    pendingCostSinceMs: 0,
-    pendingModelCostsUsd: {},
+    slopeSamples: effectivePreserveRate ? qrSanitizeSlopeSamples(raw.slopeSamples) : [],
+    pendingCostUsd,
+    pendingCostAtMs: pendingCostUsd > 0 ? Math.max(0, Number(raw.pendingCostAtMs) || 0) : 0,
+    pendingCostSinceMs: pendingCostUsd > 0 ? Math.max(0, Number(raw.pendingCostSinceMs) || 0) : 0,
+    pendingModelCostsUsd:
+      pendingCostUsd > 0 ? qrSanitizeModelCosts(raw.pendingModelCostsUsd) : {},
     ratePctPerUsd: rate,
-    rateSamples: preserveRate ? Math.max(rateWindow.length, Math.floor(Number(raw.rateSamples) || 0)) : 0,
+    rateSamples: effectivePreserveRate
+      ? Math.max(rateWindow.length, Math.floor(Number(raw.rateSamples) || 0))
+      : 0,
     rateWindow,
     rateOutlierSide: 0,
     rateOutlierBuf: [],
-    modelRates: qrSanitizePersistedModelRates(raw.modelRates, { preserveRate }),
+    modelRates: qrSanitizePersistedModelRates(raw.modelRates, {
+      preserveRate: effectivePreserveRate,
+    }),
     activeLeases: qrSanitizePersistedLeases(raw.activeLeases),
-    pendingDrop: preserveRate ? qrSanitizePersistedPendingDrop(raw.pendingDrop) : null,
+    pendingDrop: effectivePreserveRate ? qrSanitizePersistedPendingDrop(raw.pendingDrop) : null,
     lastBounceAtMs: Math.max(0, Number(raw.lastBounceAtMs) || 0),
     lastRefundAtMs: Math.max(0, Number(raw.lastRefundAtMs) || 0),
     lastRefundPct: Math.max(0, Number(raw.lastRefundPct) || 0),
@@ -979,18 +992,165 @@ function qrSanitizePersistedBucket(raw, { preserveRate = true } = {}) {
   };
 }
 
+function qrSerializeSingleBucket(st) {
+  const serializedModelRates = {};
+  for (const [mKey, mr] of Object.entries(st.modelRates || {})) {
+    if (!mr || mr.ratePctPerUsd === null) continue;
+    serializedModelRates[mKey] = {
+      ratePctPerUsd: mr.ratePctPerUsd,
+      rateSamples: mr.rateSamples,
+      rateWindow: mr.rateWindow,
+      lastSeenMs: mr.lastSeenMs,
+    };
+  }
+  const hasPendingCost = Number(st.pendingCostUsd) > 0;
+  return {
+    resetTimeMs: st.resetTimeMs,
+    lastQuotaTs: st.lastQuotaTs,
+    lastOfficialUsedPct: st.lastOfficialUsedPct,
+    lastCycleCostUsd: st.lastCycleCostUsd,
+    lastCycleCalls: st.lastCycleCalls || 0,
+    lastPricedTokens: st.lastPricedTokens || 0,
+    lastModelCostsUsd: st.lastModelCostsUsd || {},
+    lastUnpricedCalls: st.lastUnpricedCalls,
+    ...(st.usdPerMTok !== null && Number.isFinite(st.usdPerMTok)
+      ? { usdPerMTok: +st.usdPerMTok.toFixed(4) }
+      : {}),
+    ...(st.priorUsdPerMTok !== null && Number.isFinite(st.priorUsdPerMTok)
+      ? { priorUsdPerMTok: +st.priorUsdPerMTok.toFixed(4) }
+      : {}),
+    ...(st.modelUsdPerMTok && Object.keys(st.modelUsdPerMTok).length > 0
+      ? { modelUsdPerMTok: st.modelUsdPerMTok }
+      : {}),
+    ...(st.priorModelUsdPerMTok && Object.keys(st.priorModelUsdPerMTok).length > 0
+      ? { priorModelUsdPerMTok: st.priorModelUsdPerMTok }
+      : {}),
+    ...(Array.isArray(st.slopeSamples) && st.slopeSamples.length > 0
+      ? { slopeSamples: st.slopeSamples }
+      : {}),
+    ...(hasPendingCost
+      ? {
+          pendingCostUsd: +Number(st.pendingCostUsd).toFixed(6),
+          pendingCostAtMs: Math.max(0, Math.floor(Number(st.pendingCostAtMs) || 0)),
+          pendingCostSinceMs: Math.max(0, Math.floor(Number(st.pendingCostSinceMs) || 0)),
+          pendingModelCostsUsd: st.pendingModelCostsUsd || {},
+        }
+      : {}),
+    ratePctPerUsd: st.ratePctPerUsd,
+    rateSamples: st.rateSamples,
+    rateWindow: st.rateWindow,
+    modelRates: serializedModelRates,
+    activeLeases: st.activeLeases,
+    pendingDrop: st.pendingDrop,
+    lastBounceAtMs: st.lastBounceAtMs,
+    lastRefundAtMs: st.lastRefundAtMs,
+    lastRefundPct: st.lastRefundPct,
+    ...(Number(st.lastRefundHighWaterPct) > 0
+      ? { lastRefundHighWaterPct: +Number(st.lastRefundHighWaterPct).toFixed(4) }
+      : {}),
+    hasExternalUsage: Boolean(st.hasExternalUsage),
+    lastExternalUsageAtMs: st.lastExternalUsageAtMs || 0,
+    externalUsedPct: +(Number(st.externalUsedPct) || 0).toFixed(3),
+    externalEvents: Math.max(0, Math.floor(Number(st.externalEvents) || 0)),
+  };
+}
+
 /**
- * 创建独立的配额预占状态追踪器（支持可选持久化钩子及单元测试隔离）。
- *
- * @param {{ loadState?: () => object|null, saveState?: (payload: object) => void }} [options]
+ * 判断某混合模型增量步是否包含已知费率差异显著的多个模型，避免混跑污染池级 `rateWindow`。
  */
-export function createQuotaReservationTracker({ loadState = null, saveState = null } = {}) {
+function qrHasDivergentMixedModels(st, rawDeltaModelCosts) {
+  const modelRates = st?.modelRates;
+  if (!modelRates || typeof modelRates !== 'object') return false;
+  let minRate = Infinity;
+  let maxRate = 0;
+  let calibratedCount = 0;
+  for (const [mKey, dCost] of Object.entries(rawDeltaModelCosts || {})) {
+    if (!Number.isFinite(dCost) || dCost < 0.01) continue;
+    const mr = modelRates[mKey];
+    const r = mr && Number.isFinite(mr.ratePctPerUsd) && mr.ratePctPerUsd > 0 ? mr.ratePctPerUsd : 0;
+    if (r > 0) {
+      calibratedCount += 1;
+      if (r < minRate) minRate = r;
+      if (r > maxRate) maxRate = r;
+    }
+  }
+  return calibratedCount >= 2 && minRate > 0 && maxRate / minRate >= QR_MIXED_MODEL_RATE_SPREAD_RATIO;
+}
+
+/**
+ * 创建独立的配额预占状态追踪器（支持可选 SQLite 事务存储、JSON 持久化钩子及单元测试隔离）。
+ *
+ * @param {{
+ *   loadState?: () => object|null,
+ *   saveState?: (payload: object) => void,
+ *   sqliteLedger?: object|null,
+ *   resolveLedger?: (endpointId: string) => object|null,
+ * }} [options]
+ */
+export function createQuotaReservationTracker({
+  loadState = null,
+  saveState = null,
+  sqliteLedger = null,
+  resolveLedger = null,
+} = {}) {
   const buckets = new Map();
   const eventLog = [];
+  const ledgerWalSigMemo = new WeakMap();
   let hydrated = typeof loadState !== 'function';
   let lastPersistMs = 0;
   let batchingDepth = 0;
   let batchPendingEvent = null;
+  let activeTxObsBuffer = null;
+  let activeTxDirtyKeys = null;
+
+  function resolveEffectiveLedger(endpointId = 'local', overrideLedger = null) {
+    if (overrideLedger && typeof overrideLedger.transactQuotaState === 'function') {
+      return overrideLedger;
+    }
+    if (typeof resolveLedger === 'function') {
+      const resolved = resolveLedger(endpointId);
+      if (resolved && typeof resolved.transactQuotaState === 'function') {
+        return resolved;
+      }
+    }
+    if (sqliteLedger && typeof sqliteLedger.transactQuotaState === 'function') {
+      return sqliteLedger;
+    }
+    return null;
+  }
+
+  function syncBucketsReadOnlyFromLedger(ledger, scopePrefix) {
+    if (!ledger || !scopePrefix) return;
+    const curWalSig = typeof ledger.getSqliteWalSig === 'function' ? ledger.getSqliteWalSig() : '';
+    const memo = ledgerWalSigMemo.get(ledger);
+    if (memo && memo.walSig === curWalSig && memo.scopes.has(scopePrefix)) {
+      return;
+    }
+    try {
+      const snap = ledger.readQuotaBucketStates(`${scopePrefix}::`);
+      if (snap && Array.isArray(snap.buckets)) {
+        for (const row of snap.buckets) {
+          if (!row?.bucketKey) continue;
+          if (row.corrupt || !row.state) {
+            buckets.delete(row.bucketKey);
+            continue;
+          }
+          const clean = qrSanitizePersistedBucket(row.state, { preserveRate: true });
+          if (clean) {
+            buckets.set(row.bucketKey, clean);
+          }
+        }
+      }
+      const nextSig = snap?.walSig ?? curWalSig;
+      if (!memo || memo.walSig !== nextSig) {
+        ledgerWalSigMemo.set(ledger, { walSig: nextSig, scopes: new Set([scopePrefix]) });
+      } else {
+        memo.scopes.add(scopePrefix);
+      }
+    } catch {
+      // 只读同步失败时沿用当前内存镜像，不阻断遥测主链路
+    }
+  }
 
   function ensureHydrated() {
     if (hydrated) return;
@@ -1023,57 +1183,7 @@ export function createQuotaReservationTracker({ loadState = null, saveState = nu
   function serializeState(nowMs = Date.now()) {
     const serializedBuckets = {};
     for (const [k, st] of buckets.entries()) {
-      const serializedModelRates = {};
-      for (const [mKey, mr] of Object.entries(st.modelRates || {})) {
-        if (!mr || mr.ratePctPerUsd === null) continue;
-        serializedModelRates[mKey] = {
-          ratePctPerUsd: mr.ratePctPerUsd,
-          rateSamples: mr.rateSamples,
-          rateWindow: mr.rateWindow,
-          lastSeenMs: mr.lastSeenMs,
-        };
-      }
-      serializedBuckets[k] = {
-        resetTimeMs: st.resetTimeMs,
-        lastQuotaTs: st.lastQuotaTs,
-        lastOfficialUsedPct: st.lastOfficialUsedPct,
-        lastCycleCostUsd: st.lastCycleCostUsd,
-        lastCycleCalls: st.lastCycleCalls || 0,
-        lastPricedTokens: st.lastPricedTokens || 0,
-        lastModelCostsUsd: st.lastModelCostsUsd || {},
-        lastUnpricedCalls: st.lastUnpricedCalls,
-        ...(st.usdPerMTok !== null && Number.isFinite(st.usdPerMTok)
-          ? { usdPerMTok: +st.usdPerMTok.toFixed(4) }
-          : {}),
-        ...(st.priorUsdPerMTok !== null && Number.isFinite(st.priorUsdPerMTok)
-          ? { priorUsdPerMTok: +st.priorUsdPerMTok.toFixed(4) }
-          : {}),
-        ...(st.modelUsdPerMTok && Object.keys(st.modelUsdPerMTok).length > 0
-          ? { modelUsdPerMTok: st.modelUsdPerMTok }
-          : {}),
-        ...(st.priorModelUsdPerMTok && Object.keys(st.priorModelUsdPerMTok).length > 0
-          ? { priorModelUsdPerMTok: st.priorModelUsdPerMTok }
-          : {}),
-        ...(Array.isArray(st.slopeSamples) && st.slopeSamples.length > 0
-          ? { slopeSamples: st.slopeSamples }
-          : {}),
-        ratePctPerUsd: st.ratePctPerUsd,
-        rateSamples: st.rateSamples,
-        rateWindow: st.rateWindow,
-        modelRates: serializedModelRates,
-        activeLeases: st.activeLeases,
-        pendingDrop: st.pendingDrop,
-        lastBounceAtMs: st.lastBounceAtMs,
-        lastRefundAtMs: st.lastRefundAtMs,
-        lastRefundPct: st.lastRefundPct,
-        ...(Number(st.lastRefundHighWaterPct) > 0
-          ? { lastRefundHighWaterPct: +Number(st.lastRefundHighWaterPct).toFixed(4) }
-          : {}),
-        hasExternalUsage: Boolean(st.hasExternalUsage),
-        lastExternalUsageAtMs: st.lastExternalUsageAtMs || 0,
-        externalUsedPct: +(Number(st.externalUsedPct) || 0).toFixed(3),
-        externalEvents: Math.max(0, Math.floor(Number(st.externalEvents) || 0)),
-      };
+      serializedBuckets[k] = qrSerializeSingleBucket(st);
     }
     return {
       version: QR_STATE_SCHEMA_VERSION,
@@ -1084,6 +1194,7 @@ export function createQuotaReservationTracker({ loadState = null, saveState = nu
   }
 
   function persistIfNeeded(eventKind, nowMs) {
+    if (activeTxDirtyKeys) return;
     if (typeof saveState !== 'function') return;
     if (
       !eventKind ||
@@ -1119,10 +1230,18 @@ export function createQuotaReservationTracker({ loadState = null, saveState = nu
     }
   }
 
-  function appendEventLog(entry, nowMs) {
+  function appendEventLog(entry, nowMs, bucketKey = '') {
     eventLog.push(entry);
     if (eventLog.length > QR_MAX_EVENT_LOG) {
       eventLog.splice(0, eventLog.length - QR_MAX_EVENT_LOG);
+    }
+    if (activeTxObsBuffer) {
+      activeTxObsBuffer.push({
+        ...entry,
+        tsMs: Math.floor(Number(nowMs) || Date.now()),
+        bucketKey: String(bucketKey || ''),
+      });
+      return;
     }
     persistIfNeeded(entry.event, nowMs);
   }
@@ -1233,6 +1352,9 @@ export function createQuotaReservationTracker({ loadState = null, saveState = nu
     }
 
     const recordLog = (event, fields = {}) => {
+      if (activeTxDirtyKeys) {
+        activeTxDirtyKeys.add(bucketKey);
+      }
       appendEventLog(
         {
           ts: new Date(nowMs).toISOString(),
@@ -1251,7 +1373,8 @@ export function createQuotaReservationTracker({ loadState = null, saveState = nu
           sess10m: safeSess10m,
           cost10m: +safeCost10m.toFixed(4),
         },
-        nowMs
+        nowMs,
+        bucketKey
       );
     };
 
@@ -1350,9 +1473,10 @@ export function createQuotaReservationTracker({ loadState = null, saveState = nu
       st.resetTimeMs = safeResetMs;
     }
 
-    // 3. 同一份缓存配额响应：跳过重复差分，仅补齐缺失的单模型基线并检查租约超时清理
+    // 3. 同一份缓存配额响应（或并发下晚到的旧时间戳快照）：跳过重复差分，仅补齐缺失的单模型基线并检查租约超时清理
     const isFreshSample =
-      safeFetchTs !== st.lastQuotaTs || Math.abs(safeUsed - st.lastOfficialUsedPct) > 1e-4;
+      (st.lastQuotaTs === 0 || safeFetchTs > st.lastQuotaTs) ||
+      Math.abs(safeUsed - st.lastOfficialUsedPct) > 1e-4;
     if (!isFreshSample) {
       if (
         Object.keys(st.lastModelCostsUsd || {}).length === 0 &&
@@ -1386,8 +1510,10 @@ export function createQuotaReservationTracker({ loadState = null, saveState = nu
         );
         recordLog('expire', out);
       } else if (extReconciled) {
+        if (activeTxDirtyKeys) activeTxDirtyKeys.add(bucketKey);
         persistIfNeeded('external_usage', nowMs);
       } else if (prevDensity === null && st.usdPerMTok !== null) {
+        if (activeTxDirtyKeys) activeTxDirtyKeys.add(bucketKey);
         persistIfNeeded('normal', nowMs);
       }
       return out;
@@ -1735,7 +1861,12 @@ export function createQuotaReservationTracker({ loadState = null, saveState = nu
           (deltaOfficial < QR_MIN_JUMP_EXCESS_PCT || canAcceptLongCacheSample)
         ) {
           // 纯净未租约且无近期副本抖动的增量消耗：进入滚动中位数费率校准池；纯单模型步同步校准该模型费率
-          qrRecordRateSample(st, deltaOfficial / rawDeltaCost);
+          // 并行混跑多个已知费率差异显著（>=1.5x）的模型时，跳过池级 rateWindow 避免拉偏费率
+          const skipPoolRateForMixedModels =
+            !isPureSingleModelStep && qrHasDivergentMixedModels(st, rawDeltaModelCosts);
+          if (!skipPoolRateForMixedModels) {
+            qrRecordRateSample(st, deltaOfficial / rawDeltaCost);
+          }
           if (isPureSingleModelStep) {
             const mr = qrGetOrCreateModelRate(st, dominantModelKey, nowMs);
             qrRecordRateSample(mr, deltaOfficial / dominantModelDeltaUsd);
@@ -1852,6 +1983,9 @@ export function createQuotaReservationTracker({ loadState = null, saveState = nu
     }
 
     const out = qrFormatOutput(st, safeUsed);
+    if (activeTxDirtyKeys) {
+      activeTxDirtyKeys.add(bucketKey);
+    }
     if (eventKind !== 'idle') {
       recordLog(eventKind, {
         deltaOfficial,
@@ -1868,6 +2002,40 @@ export function createQuotaReservationTracker({ loadState = null, saveState = nu
     return out;
   }
 
+  function bucketNeedsWriteTx(st, officialUsedPct, resetTimeMs, quotaFetchedAtMs, nowMs) {
+    if (officialUsedPct === null || !Number.isFinite(officialUsedPct)) return false;
+    if (!st || st.lastOfficialUsedPct === null) return true;
+    const safeUsed = qrClamp(Number(officialUsedPct), 0, 100);
+    const safeResetMs = Number(resetTimeMs) > 0 ? Number(resetTimeMs) : 0;
+    const safeFetchTs = Number(quotaFetchedAtMs) > 0 ? Number(quotaFetchedAtMs) : nowMs;
+    if (
+      safeResetMs > 0 &&
+      st.resetTimeMs > 0 &&
+      Math.abs(safeResetMs - st.resetTimeMs) > QR_CYCLE_RESET_SHIFT_MS
+    ) {
+      return true;
+    }
+    if (st.lastOfficialUsedPct >= 5 && safeUsed < 1) return true;
+    if (
+      st.lastQuotaTs === 0 ||
+      safeFetchTs > st.lastQuotaTs ||
+      Math.abs(safeUsed - st.lastOfficialUsedPct) > 1e-4
+    ) {
+      return true;
+    }
+    if (Array.isArray(st.activeLeases) && st.activeLeases.length > 0) {
+      for (const l of st.activeLeases) {
+        if (
+          nowMs - (l.createdAtMs || 0) >= QR_LEASE_MAX_AGE_MS ||
+          nowMs - (l.lastTouchedMs || 0) >= QR_LEASE_IDLE_EXPIRY_MS
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   function updatePools({
     endpointId = 'local',
     accountScope = '',
@@ -1876,15 +2044,40 @@ export function createQuotaReservationTracker({ loadState = null, saveState = nu
     runningPoolKeys = null,
     hasUnknownRunningPool = false,
     quotaFetchedAtMs = 0,
+    quotaLedger = null,
     nowMs = Date.now(),
   } = {}) {
     if (!(quotaPoolsMap instanceof Map) || quotaPoolsMap.size === 0) return;
-    ensureHydrated();
-    const normalizedAccountScope = String(accountScope || '').trim().toLowerCase();
-    const scopePrefix = `${String(endpointId || 'local')}::${normalizedAccountScope}`;
+    // 明确登出态（accountScope === null）：不读写带账号前缀的配额状态，也不污染已登录账号历史
+    if (accountScope === null) {
+      for (const poolObj of quotaPoolsMap.values()) {
+        if (!poolObj || typeof poolObj !== 'object') continue;
+        poolObj.reservedPct = 0;
+        poolObj.reservedLeaseCount = 0;
+        poolObj.reservedExpiresAtMs = null;
+        poolObj.weeklyReservedPct = 0;
+        poolObj.weeklyReservedLeaseCount = 0;
+        poolObj.weeklyReservedExpiresAtMs = null;
+        poolObj.rateEstimate = null;
+      }
+      return;
+    }
 
-    batchingDepth += 1;
-    try {
+    const normalizedEndpointId = String(endpointId || 'local');
+    const normalizedAccountScope = String(accountScope || '').trim().toLowerCase();
+    const scopePrefix = `${normalizedEndpointId}::${normalizedAccountScope}`;
+    const ledger = normalizedAccountScope
+      ? resolveEffectiveLedger(normalizedEndpointId, quotaLedger)
+      : null;
+
+    if (ledger) {
+      hydrated = true;
+      syncBucketsReadOnlyFromLedger(ledger, scopePrefix);
+    } else {
+      ensureHydrated();
+    }
+
+    const runPoolsLoop = (tx = null) => {
       for (const [poolKey, poolObj] of quotaPoolsMap.entries()) {
         if (!poolObj || typeof poolObj !== 'object') continue;
         const pStats = poolCycleStats instanceof Map ? poolCycleStats.get(poolKey) : null;
@@ -1899,6 +2092,20 @@ export function createQuotaReservationTracker({ loadState = null, saveState = nu
 
         const key5h = `${scopePrefix}::${poolKey}::5h`;
         const keyWk = `${scopePrefix}::${poolKey}::weekly`;
+
+        if (tx) {
+          for (const k of [key5h, keyWk]) {
+            const row = tx.getBucket(k);
+            if (!row || row.corrupt || !row.state) {
+              buckets.delete(k);
+            } else {
+              const clean = qrSanitizePersistedBucket(row.state, { preserveRate: true });
+              if (clean) buckets.set(k, clean);
+              else buckets.delete(k);
+            }
+          }
+        }
+
         const used5hExact = poolObj.has5h ? qrResolveExactUsedPct(poolObj, '5h') : null;
         const usedWkExact = poolObj.hasWeekly ? qrResolveExactUsedPct(poolObj, 'weekly') : null;
         const reset5hMs = parseIsoMs(poolObj.resetTime);
@@ -2019,6 +2226,85 @@ export function createQuotaReservationTracker({ loadState = null, saveState = nu
           nowMs
         );
       }
+    };
+
+    if (ledger) {
+      let needsWriteTx = false;
+      for (const [poolKey, poolObj] of quotaPoolsMap.entries()) {
+        if (!poolObj || typeof poolObj !== 'object') continue;
+        const used5hExact = poolObj.has5h ? qrResolveExactUsedPct(poolObj, '5h') : null;
+        const usedWkExact = poolObj.hasWeekly ? qrResolveExactUsedPct(poolObj, 'weekly') : null;
+        const reset5hMs = parseIsoMs(poolObj.resetTime);
+        const resetWkMs = parseIsoMs(poolObj.weeklyResetTime);
+        if (
+          bucketNeedsWriteTx(
+            buckets.get(`${scopePrefix}::${poolKey}::5h`),
+            used5hExact,
+            reset5hMs,
+            quotaFetchedAtMs,
+            nowMs
+          ) ||
+          bucketNeedsWriteTx(
+            buckets.get(`${scopePrefix}::${poolKey}::weekly`),
+            usedWkExact,
+            resetWkMs,
+            quotaFetchedAtMs,
+            nowMs
+          )
+        ) {
+          needsWriteTx = true;
+          break;
+        }
+      }
+
+      if (!needsWriteTx) {
+        batchingDepth += 1;
+        try {
+          runPoolsLoop(null);
+        } finally {
+          batchingDepth = Math.max(0, batchingDepth - 1);
+          batchPendingEvent = null;
+        }
+        return;
+      }
+
+      try {
+        ledger.transactQuotaState((tx) => {
+          const prevObsBuf = activeTxObsBuffer;
+          const prevDirtyKeys = activeTxDirtyKeys;
+          activeTxObsBuffer = [];
+          activeTxDirtyKeys = new Set();
+          batchingDepth += 1;
+          try {
+            runPoolsLoop(tx);
+            for (const dirtyKey of activeTxDirtyKeys) {
+              const st = buckets.get(dirtyKey);
+              if (st) {
+                tx.putBucket(dirtyKey, qrSerializeSingleBucket(st), nowMs);
+              }
+            }
+            for (const obs of activeTxObsBuffer) {
+              tx.appendObservation(obs);
+            }
+          } finally {
+            batchingDepth = Math.max(0, batchingDepth - 1);
+            batchPendingEvent = null;
+            activeTxObsBuffer = prevObsBuf;
+            activeTxDirtyKeys = prevDirtyKeys;
+          }
+        });
+        const nextWalSig =
+          typeof ledger.getSqliteWalSig === 'function' ? ledger.getSqliteWalSig() : '';
+        ledgerWalSigMemo.set(ledger, { walSig: nextWalSig, scopes: new Set([scopePrefix]) });
+        return;
+      } catch {
+        // SQLite 事务异常时降级至内存态更新，绝不阻断 /api/telemetry
+      }
+    }
+
+    batchingDepth += 1;
+    try {
+      runPoolsLoop(null);
     } finally {
       batchingDepth = Math.max(0, batchingDepth - 1);
       if (batchingDepth === 0 && batchPendingEvent) {
@@ -2029,10 +2315,9 @@ export function createQuotaReservationTracker({ loadState = null, saveState = nu
     }
   }
 
-  function getLogSnapshot() {
-    ensureHydrated();
+  function formatBucketSummariesFromEntries(entriesIterable) {
     const bucketSummaries = [];
-    for (const [key, st] of buckets.entries()) {
+    for (const [key, st] of entriesIterable) {
       const parts = key.split('::');
       const usedPct = st.lastOfficialUsedPct ?? 0;
       const out = qrFormatOutput(st, usedPct);
@@ -2064,11 +2349,40 @@ export function createQuotaReservationTracker({ loadState = null, saveState = nu
         ...(Object.keys(byModel).length > 0 ? { byModel } : {}),
       });
     }
+    return bucketSummaries;
+  }
+
+  function getLogSnapshot({ endpointId = 'local', quotaLedger = null } = {}) {
+    const normalizedEndpointId = String(endpointId || 'local');
+    const ledger = resolveEffectiveLedger(normalizedEndpointId, quotaLedger);
+    if (ledger) {
+      try {
+        const keyPrefix = `${normalizedEndpointId}::`;
+        const stateSnap = ledger.readQuotaBucketStates(keyPrefix);
+        const dbEvents = ledger.readQuotaObservations(QR_MAX_EVENT_LOG, keyPrefix);
+        const dbEntries = [];
+        for (const row of stateSnap?.buckets || []) {
+          if (!row?.bucketKey || row.corrupt || !row.state) continue;
+          const clean = qrSanitizePersistedBucket(row.state, { preserveRate: true });
+          if (clean) dbEntries.push([row.bucketKey, clean]);
+        }
+        return {
+          generatedAt: new Date().toISOString(),
+          count: dbEvents.length,
+          maxEntries: QR_MAX_EVENT_LOG,
+          buckets: formatBucketSummariesFromEntries(dbEntries),
+          events: dbEvents,
+        };
+      } catch {
+        // 读取 SQLite 日志失败时回退内存态
+      }
+    }
+    ensureHydrated();
     return {
       generatedAt: new Date().toISOString(),
       count: eventLog.length,
       maxEntries: QR_MAX_EVENT_LOG,
-      buckets: bucketSummaries,
+      buckets: formatBucketSummariesFromEntries(buckets.entries()),
       events: eventLog.slice(),
     };
   }
@@ -2099,6 +2413,10 @@ function qrIsTestRuntime() {
 }
 
 const defaultQuotaReservationTracker = createQuotaReservationTracker({
+  resolveLedger: (endpointId) => {
+    if (qrIsTestRuntime()) return null;
+    return getEndpointQuotaLedger(endpointId);
+  },
   loadState: () => {
     if (qrIsTestRuntime()) return null;
     return loadJson(QUOTA_RESERVATION_STATE_FILE, null);
@@ -2117,10 +2435,10 @@ export function updatePoolQuotaReservationEstimates(params) {
 }
 
 /**
- * 获取当前内存中的配额预占观测日志快照（供「其他 → 试验性功能」复制到剪贴板）。
+ * 获取配额预占观测日志快照（供「其他 → 试验性功能」复制到剪贴板）。
  */
-export function getQuotaReservationLogSnapshot() {
-  return defaultQuotaReservationTracker.getLogSnapshot();
+export function getQuotaReservationLogSnapshot(options = {}) {
+  return defaultQuotaReservationTracker.getLogSnapshot(options);
 }
 
 /**

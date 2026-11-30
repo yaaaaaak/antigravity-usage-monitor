@@ -1858,6 +1858,23 @@ export async function buildTelemetryPayloadInternal(
   const isCustomWeeklyMode =
     settings.weeklyLimitMode === 'custom_tokens' || settings.weeklyLimitMode === 'custom_cost';
 
+  // 当刚拿到新鲜的官方配额快照时，先拉取同伴进程 WAL 增量步骤，再将本进程脏步骤刷盘，
+  // 确保多工作空间并行下的全设备周期费用与官方配额快照时间基线对齐（切勿先 flush 再 sync）。
+  if (officialQuotaInfo?.data && !officialQuotaInfo.fromCache) {
+    try {
+      cacheStore.syncExternalChangesNow?.();
+    } catch {
+      // 忽略瞬时 WAL 同步异常
+    }
+    try {
+      if (cacheStore.hasPendingTrajectoryCacheSave?.()) {
+        cacheStore.flushTrajectoryCacheNow?.();
+      }
+    } catch {
+      // 忽略瞬时刷盘异常
+    }
+  }
+
   // 5. 多时间窗口聚合（预设窗口 + 当前选定窗口 + 趋势 + 月序列 + 来源与模型拆解 + 各配额池独立周期统计）
   const {
     usageRevision,
@@ -1910,11 +1927,8 @@ export async function buildTelemetryPayloadInternal(
       const steps = Array.isArray(entry?.steps) ? entry.steps : [];
       const lastStep = steps.length > 0 ? steps[steps.length - 1] : null;
       if (!lastStep) {
-        if (activePoolKey && activePoolKey !== 'Unknown') {
-          runningPoolKeys.add(activePoolKey);
-        } else {
-          hasUnknownRunningPool = true;
-        }
+        // 新启动尚无步骤的并行会话不再回退归属当前窗口的 activePoolKey，避免跨工作空间误归池
+        hasUnknownRunningPool = true;
         return;
       }
       const mInfo = resolveStepModel(lastStep);
@@ -1943,12 +1957,13 @@ export async function buildTelemetryPayloadInternal(
 
   updatePoolQuotaReservationEstimates({
     endpointId,
-    accountScope: accountScope || '',
+    accountScope,
     quotaPoolsMap,
     poolCycleStats,
     runningPoolKeys,
     hasUnknownRunningPool,
     quotaFetchedAtMs: officialQuotaInfo?.fetchedAtMs || 0,
+    quotaLedger: cacheStore.getSqliteLedger?.() || null,
     nowMs: Date.now(),
   });
 

@@ -439,13 +439,17 @@ export function executeExportFileAction(data, opts = {}) {
   };
 }
 
-export function executeQuotaReservationLogAction() {
-  const snapshot = getQuotaReservationLogSnapshot();
+export function executeQuotaReservationLogAction(data = undefined, opts = {}) {
+  const epCtx = resolveActionEndpoint(data, opts);
+  if (!epCtx.ok) {
+    return buildEndpointErrorResponse(epCtx);
+  }
+  const snapshot = getQuotaReservationLogSnapshot({ endpointId: epCtx.id });
   return {
     status: 200,
     contentType: 'application/json',
     headers: { 'Cache-Control': 'no-store' },
-    body: JSON.stringify({ ok: true, ...snapshot }),
+    body: JSON.stringify({ ok: true, endpointId: epCtx.id, ...snapshot }),
   };
 }
 
@@ -479,7 +483,7 @@ export async function dispatchBridgeApiRequest(pathname, method, data, opts = un
         return executeRevealFileAction(data.payload || data, opts);
       }
       if (isPlainObject(data) && data.__quotaReservationAction === 'log') {
-        return executeQuotaReservationLogAction();
+        return executeQuotaReservationLogAction(data, opts);
       }
       return executeSettingsAction(data);
     case 'settings_reset':
@@ -491,7 +495,7 @@ export async function dispatchBridgeApiRequest(pathname, method, data, opts = un
     case 'reveal_file':
       return executeRevealFileAction(data, opts);
     case 'quota_reservation_log':
-      return executeQuotaReservationLogAction();
+      return executeQuotaReservationLogAction(data, opts);
     default:
       return {
         status: 404,

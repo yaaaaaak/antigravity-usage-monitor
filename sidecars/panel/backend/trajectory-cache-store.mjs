@@ -106,6 +106,7 @@ export function hydrateTrajectoryCacheObject(rawLoaded) {
  * @param {{
  *   cacheFilePath?: string,
  *   sqliteFilePath?: string,
+ *   legacyQuotaStatePath?: string,
  *   enableSqlite?: boolean | null,
  *   hotSessionLimit?: number,
  *   loadJsonFn?: (filePath: string, fallback: any) => any,
@@ -117,6 +118,7 @@ export function hydrateTrajectoryCacheObject(rawLoaded) {
 export function createTrajectoryCacheStore({
   cacheFilePath = '',
   sqliteFilePath = '',
+  legacyQuotaStatePath = '',
   enableSqlite = null,
   hotSessionLimit = DEFAULT_HOT_SESSION_LRU_LIMIT,
   loadJsonFn = null,
@@ -140,6 +142,7 @@ export function createTrajectoryCacheStore({
     ? createTrajectorySqliteLedger({
         sqliteFilePath,
         legacyJsonPath: cacheFilePath,
+        legacyQuotaStatePath,
         loadJsonFn,
       })
     : null;
@@ -495,6 +498,13 @@ export function createTrajectoryCacheStore({
           removals: removedLowers,
           bumpEpoch: true,
         });
+        try {
+          sqliteLedger.rebaselineQuotaBucketsOnRebuild();
+        } catch (quotaErr) {
+          console.error(
+            `Failed rebaselining quota state on cache rebuild ${sqliteFilePath}: ${quotaErr.message}`
+          );
+        }
       } catch (err) {
         console.error(`Failed clearing trajectory SQLite ledger ${sqliteFilePath}: ${err.message}`);
         return false;
@@ -550,6 +560,9 @@ export function createTrajectoryCacheStore({
     cacheFilePath,
     sqliteFilePath: useSqlite ? sqliteFilePath : '',
     isSqliteBacked: useSqlite,
+    getSqliteLedger() {
+      return useSqlite ? sqliteLedger : null;
+    },
     cacheState: state,
     cancelFlushTimer,
     syncExternalChangesNow,
