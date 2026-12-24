@@ -816,9 +816,11 @@ export function normalizeCyclePoolFilter(rawPool, availablePoolKeys = null) {
   const lower = raw.toLowerCase();
   let canonical = raw;
   if (lower === 'gemini') canonical = 'Gemini';
-  else if (lower === 'argon' || lower === 'gemini 4 argon') canonical = 'Argon';
-  else if (lower === 'carbon' || lower === 'gemini 4 carbon') canonical = 'Carbon';
-  else if (lower === 'claude & gpt' || lower === 'claude' || lower === 'gpt') {
+  else if (lower === 'argon' || lower === 'gemini 4 argon' || lower === 'gemini argon') {
+    canonical = 'Argon';
+  } else if (lower === 'carbon' || lower === 'gemini 4 carbon' || lower === 'gemini carbon') {
+    canonical = 'Carbon';
+  } else if (lower === 'claude & gpt' || lower === 'claude' || lower === 'gpt') {
     canonical = 'Claude & GPT';
   }
   if (availablePoolKeys && availablePoolKeys.size > 0 && !availablePoolKeys.has(canonical)) {

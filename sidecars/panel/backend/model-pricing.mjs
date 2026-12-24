@@ -9,7 +9,20 @@
  */
 
 import { parseIsoMs } from '../trajectory-metrics.mjs';
+import {
+  getCanonicalModelGroupKey,
+  isLegacyGemini4ElementLabel,
+  preferCanonicalModelGroupLabel,
+  stripLegacyGemini4ElementVersion,
+} from '../shared/telemetry-display-rules.mjs';
 import { MODEL_PRICING, PLACEHOLDER_MAP } from './pricing-catalog.mjs';
+
+export {
+  getCanonicalModelGroupKey,
+  isLegacyGemini4ElementLabel,
+  preferCanonicalModelGroupLabel,
+  stripLegacyGemini4ElementVersion,
+};
 
 /**
  * 根据 API 提供商枚举或模型标识符推断所属模型家族（`'Gemini'` | `'Claude'` | `'GPT'` | `'Other'`）。
@@ -57,9 +70,12 @@ function inferFamilyFromProviderOrKey(
     combined.includes('ARGON') ||
     combined.includes('NEON') ||
     combined.includes('HYDROGEN') ||
+    combined.includes('HELIUM') ||
     combined.includes('ORCHESTRATOR') ||
     combined.includes('HELIX') ||
     combined.includes('FLASH') ||
+    combined.includes('NANO-BANANA') ||
+    combined.includes('NANO BANANA') ||
     combined.includes('GOOGLE')
   ) {
     return 'Gemini';
@@ -76,12 +92,12 @@ function inferFamilyFromProviderOrKey(
 export function isNeonModelIdentifier(...parts) {
   const text = parts.filter(Boolean).join(' ');
   if (
-    /\bhydrogen\b|\bgemini-flash-worker-agy\b|MODEL_PLACEHOLDER_M(?:669|52[5678])\b/i.test(text) &&
-    !/\bneon\b|MODEL_PLACEHOLDER_M53[57]\b/i.test(text)
+    /\bhydrogen\b|\bgemini-flash-worker-agy\b|MODEL_PLACEHOLDER_M(?:669|52[5678]|530)\b/i.test(text) &&
+    !/\bneon\b|MODEL_PLACEHOLDER_M53[2357]\b/i.test(text)
   ) {
     return false;
   }
-  return /\bneon\b|gemini-(?:4-)?neon|MODEL_PLACEHOLDER_M53[57]\b/i.test(text);
+  return /\bneon\b|gemini-(?:4-)?neon|MODEL_PLACEHOLDER_M53[2357]\b/i.test(text);
 }
 
 /**
@@ -119,7 +135,7 @@ function normalizeOrchestratorVariantSlug(raw = '') {
   s = s.replace(/([a-z]-)(\d+)-(\d+)(?=$|-)/g, '$1$2.$3');
   s = s
     .replace(/^(?:claude|anthropic|openai)-(?=.+)/, '')
-    .replace(/^gemini-(?:4-)?(?=(?:carbon|argon|neon|hydrogen|helix)(?:$|-))/, '');
+    .replace(/^gemini-(?:4-)?(?=(?:carbon|argon|neon|hydrogen|helium|helix)(?:$|-))/, '');
   return s;
 }
 
@@ -172,12 +188,12 @@ function extractExplicitOrchestratorVariant(...parts) {
  */
 export function isCarbonModelIdentifier(...parts) {
   const text = parts.filter(Boolean).join(' ');
-  if (/\bcarbon\b|gemini-4-carbon|MODEL_PLACEHOLDER_M(?:42[79]|43[78]|667)\b/i.test(text)) {
+  if (/\bcarbon\b|gemini-(?:4-)?carbon|MODEL_PLACEHOLDER_M(?:42[79]|43[78]|667)\b/i.test(text)) {
     return true;
   }
   if (
-    /\bhydrogen\b|\bgemini-flash-worker-agy\b|MODEL_PLACEHOLDER_M(?:669|52[5678])\b/i.test(text) ||
-    /\bneon\b|gemini-(?:4-)?neon|MODEL_PLACEHOLDER_M53[57]\b/i.test(text) ||
+    /\bhydrogen\b|\bgemini-flash-worker-agy\b|MODEL_PLACEHOLDER_M(?:669|52[5678]|530)\b/i.test(text) ||
+    /\bneon\b|gemini-(?:4-)?neon|MODEL_PLACEHOLDER_M53[2357]\b/i.test(text) ||
     /\bargon\b|MODEL_PLACEHOLDER_M(?:41[789]|681)\b/i.test(text) ||
     /\b(?:claude|anthropic|opus|sonnet|haiku|fable|gpt|openai)\b/i.test(text) ||
     /\bOrchestrator\s+Worker\b|-worker-agy\b/i.test(text)
@@ -229,11 +245,19 @@ export function formatGenericModelSlug(slug = '') {
     .replace(/^session-display:/i, '');
   if (!s || /^MODEL_PLACEHOLDER_/i.test(s)) return '';
   if (/^gemini-4-argon-(?:b|f|trial|disabled)$/i.test(s)) return 'Gemini 4 Argon';
+  if (/^gemini-argon-(?:b|f|trial|disabled)$/i.test(s)) return 'Gemini Argon';
+  if (/^gemini-4-hydrogen-tiered-high$/i.test(s)) return 'Gemini 4 Hydrogen (High)';
   if (/^gemini-3\.8-flash-n$/i.test(s)) return 'Gemini 3.8 Flash';
   if (/^gemini-3\.7-flash-safety-le$/i.test(s)) return 'Gemini 3.7 Flash';
   if (/^gemini-3-flash-(?:[abd]|agent)$/i.test(s)) return 'Gemini 3.5 Flash';
   if (/^gemini-3-flash-c$/i.test(s)) return 'Gemini 3 Flash';
   if (/^gemini-pro-(?:default|agent|b)$/i.test(s)) return 'Gemini 3.1 Pro';
+  const nanoBananaMatch = s.match(/^(?:gemini-)?nano-banana-(\d+(?:\.\d+)?)(?:-(preview))?$/i);
+  if (nanoBananaMatch) {
+    const ver = nanoBananaMatch[1];
+    const prev = nanoBananaMatch[2] ? ' (Preview)' : '';
+    return `Gemini Nano Banana ${ver}${prev}`;
+  }
   const imgMatch = s.match(
     /^gemini-(\d+(?:\.\d+)?)-(pro|flash)(?:-(lite))?-image(?:-(preview))?$/i
   );
@@ -255,17 +279,33 @@ export function formatGenericModelSlug(slug = '') {
     const tierSuffix = SLUG_TIER_LABELS[suffixKey] ? ` (${SLUG_TIER_LABELS[suffixKey]})` : '';
     return `Gemini ${ver} ${tier}${lite}${tierSuffix}`;
   }
-  const codenameMatch = s.match(/^gemini-(hydrogen|helix|neon)$/i);
+  const codenameMatch = s.match(
+    /^gemini-(argon|carbon|neon|hydrogen|(?:4-)?helium|helix)(?:-(max|xhigh|high|medium|low|extra-low|tiered|preview))?$/i
+  );
   if (codenameMatch) {
-    const codename =
-      codenameMatch[1].charAt(0).toUpperCase() + codenameMatch[1].slice(1).toLowerCase();
-    return `Gemini ${codename}`;
+    const codename = codenameMatch[1]
+      .split('-')
+      .map((part) => part[0].toUpperCase() + part.slice(1).toLowerCase())
+      .join(' ');
+    const suffixKey = codenameMatch[2] ? codenameMatch[2].toLowerCase() : '';
+    const tierSuffix =
+      suffixKey === 'max'
+        ? ' (Max)'
+        : suffixKey === 'preview'
+          ? ' (Preview)'
+          : SLUG_TIER_LABELS[suffixKey]
+            ? ` (${SLUG_TIER_LABELS[suffixKey]})`
+            : '';
+    return `Gemini ${codename}${tierSuffix}`;
   }
   const orchVariantMatch = s.match(/^gemini-pro-orchestrator-([a-z0-9]+)$/i);
   if (orchVariantMatch) {
     const variant =
       orchVariantMatch[1].charAt(0).toUpperCase() + orchVariantMatch[1].slice(1).toLowerCase();
     return `Orchestrator (${variant})`;
+  }
+  if (/^(?:claude-opus-5[.-]6-orchestrator|orchestrator-(?:claude-)?opus-5[.-]6)$/i.test(s)) {
+    return 'Orchestrator (Opus 5.6)';
   }
   if (/^(?:claude-opus-5[.-]5-orchestrator|orchestrator-(?:claude-)?opus-5[.-]5)$/i.test(s)) {
     return 'Orchestrator (Opus 5.5)';
@@ -383,13 +423,13 @@ function resolveModelCatalogEntry(
   const isVagueGenericDisplay = Boolean(
     modelDisplayName &&
       (/^gemini\s+(?:flash|pro)(?:\s+worker)?$/i.test(modelDisplayName.trim()) ||
-        (isHydrogenWorkerSlot && /^gemini\s+4\s+hydrogen$/i.test(modelDisplayName.trim())) ||
+        (isHydrogenWorkerSlot && /^gemini\s+(?:4\s+)?hydrogen$/i.test(modelDisplayName.trim())) ||
         (isNeonWorkerSlot && /^gemini\s+(?:4\s+)?neon$/i.test(modelDisplayName.trim())))
   );
   const isNamedWorkerDisplay = Boolean(
     modelDisplayName && /\bOrchestrator\s+Worker\s*\([^)]+\)/i.test(modelDisplayName)
   );
-  const effectiveDisplayName =
+  const rawEffectiveDisplay =
     modelDisplayName &&
     ((mergedLabel &&
       ((/\borchestrator\b/i.test(modelDisplayName) && !isNamedWorkerDisplay) ||
@@ -398,6 +438,15 @@ function resolveModelCatalogEntry(
       (isVagueGenericDisplay && (isHydrogenWorkerSlot || isNeonWorkerSlot)))
       ? ''
       : modelDisplayName;
+  const effectiveDisplayName =
+    rawEffectiveDisplay &&
+    dynEntry?.label &&
+    isLegacyGemini4ElementLabel(rawEffectiveDisplay) &&
+    !isLegacyGemini4ElementLabel(dynEntry.label) &&
+    getCanonicalModelGroupKey(getBaseModelLabel(rawEffectiveDisplay)) ===
+      getCanonicalModelGroupKey(getBaseModelLabel(dynEntry.label))
+      ? stripLegacyGemini4ElementVersion(rawEffectiveDisplay)
+      : rawEffectiveDisplay;
   const derivedDisplay =
     effectiveDisplayName ||
     mergedLabel ||
@@ -639,6 +688,9 @@ export function formatUpstreamModelId(rawUpstream = '', mInfo = null) {
   }
   if (isCarbonModelIdentifier(mInfo?.rawModel, mInfo?.modelId, mInfo?.label, s)) {
     return `${s} (carbon-4)`;
+  }
+  if (/\bopus(?:[\s_-]*5[.-]6)\b/i.test(metaText)) {
+    return `${s} (opus-5.6)`;
   }
   if (/\bopus(?:[\s_-]*5[.-]5)\b/i.test(metaText)) {
     return `${s} (opus-5.5)`;

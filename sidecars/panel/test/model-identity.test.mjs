@@ -1242,6 +1242,130 @@ test('Google AI Studio image resolution tiers and pricing map cleanly across Gem
     ) < 1e-9
   );
 
+  // 3b. Gemini Nano Banana 3: 1K (1120), 2K (1680), 4K (3780), 8K (11340) @ $30/1M image output ($1.50/M input, $7.50/M text output)
+  const nb3_1k = estimateImageGenStepUsage({
+    generateImage: {
+      modelName: 'gemini-nano-banana-3',
+      prompt: 'cozy cat on sunlit desk',
+      imageDimensions: { width: 1024, height: 1024 },
+    },
+  });
+  assert.equal(nb3_1k.resolutionTier, '1K');
+  assert.equal(nb3_1k.outputTokens, 1120);
+
+  const nb3_2k = estimateImageGenStepUsage({
+    generateImage: {
+      modelName: 'gemini-nano-banana-3',
+      prompt: 'layered ui icons',
+      imageDimensions: { width: 2048, height: 2048 },
+    },
+  });
+  assert.equal(nb3_2k.resolutionTier, '2K');
+  assert.equal(nb3_2k.outputTokens, 1680);
+
+  const nb3_4k = estimateImageGenStepUsage({
+    generateImage: {
+      modelName: 'gemini-nano-banana-3',
+      prompt: '4k poster art',
+      imageDimensions: { width: 4096, height: 4096 },
+    },
+  });
+  assert.equal(nb3_4k.resolutionTier, '4K');
+  assert.equal(nb3_4k.outputTokens, 3780);
+
+  const nb3_8k = estimateImageGenStepUsage({
+    generateImage: {
+      modelName: 'gemini-nano-banana-3',
+      prompt: '8k architectural render',
+      imageDimensions: { width: 8192, height: 8192 },
+    },
+  });
+  assert.equal(nb3_8k.resolutionTier, '8K');
+  assert.equal(nb3_8k.outputTokens, 11340);
+
+  const nb3_8k_arg = estimateImageGenStepUsage({
+    generateImage: {
+      modelName: 'nano-banana-3',
+      prompt: 'upscale 8k',
+      imageSize: '8K',
+    },
+  });
+  assert.equal(nb3_8k_arg.resolutionTier, '8K');
+  assert.equal(nb3_8k_arg.outputTokens, 11340);
+
+  for (const id of ['gemini-nano-banana-3', 'nano-banana-3']) {
+    const mNb3 = h.resolveModelInfo(id);
+    assert.equal(mNb3.label, 'Gemini Nano Banana 3');
+    assert.equal(mNb3.shortName, 'nano-banana-3');
+    assert.equal(mNb3.family, 'Gemini');
+    assert.equal(mNb3.isEstimatedPrice, false);
+    assert.equal(mNb3.pricing.input, 1.5);
+    assert.equal(mNb3.pricing.cache, 0);
+    assert.equal(mNb3.pricing.output, 7.5);
+    assert.equal(mNb3.pricing.imageOutput, 30);
+  }
+  const mNb3 = h.resolveModelInfo('gemini-nano-banana-3');
+  assert.ok(
+    Math.abs(
+      h.computeStepCost(
+        { isImageGenStep: true, inputTokens: 0, cacheReadTokens: 0, outputTokens: 11340 },
+        mNb3.pricing
+      ) - 0.3402
+    ) < 1e-9
+  );
+  assert.ok(
+    Math.abs(
+      h.computeStepCost(
+        { isImageGenStep: false, inputTokens: 1000, cacheReadTokens: 0, outputTokens: 1000 },
+        mNb3.pricing
+      ) - 0.009
+    ) < 1e-9
+  );
+
+  // 3c. Newly added Dec 2026 pricing: Gemini Helium, unversioned Carbon/Argon, GPT-6.2/6.3, Claude 5.6, and local placeholders M530/M532/M533
+  for (const tier of ['', '-max', '-xhigh', '-high', '-medium', '-low', '-tiered', '-preview']) {
+    const legacy = h.resolveModelInfo('gemini-4-helium' + tier);
+    const current = h.resolveModelInfo('gemini-helium' + tier);
+    assert.equal(legacy.family, 'Gemini');
+    assert.equal(current.family, 'Gemini');
+    assert.equal(legacy.label, current.label.replace('Gemini ', 'Gemini 4 '));
+    assert.equal(legacy.pricing.input, 1.5);
+    assert.equal(legacy.pricing.cache, 0.075);
+    assert.equal(legacy.pricing.output, 7.5);
+    assert.equal(current.pricing.input, 1.5);
+    assert.equal(current.pricing.cache, 0.075);
+    assert.equal(current.pricing.output, 7.5);
+  }
+  const carbonAfterDec1 = h.resolveModelInfo('gemini-carbon-high', new Map(), '', '', '', Date.parse('2026-12-24T00:00:00Z'));
+  assert.equal(carbonAfterDec1.label, 'Gemini Carbon (High)');
+  assert.equal(carbonAfterDec1.pricing.input, 4.0);
+  assert.equal(carbonAfterDec1.pricing.output, 20.0);
+  const argonBeforeDec1 = h.resolveModelInfo('gemini-argon-medium', new Map(), '', '', '', Date.parse('2026-11-28T00:00:00Z'));
+  assert.equal(argonBeforeDec1.pricing.input, 2.0);
+  assert.equal(argonBeforeDec1.pricing.output, 10.0);
+
+  for (const [id, expected] of [
+    ['gpt-6.3-astra', { input: 8.0, cache: 0.4, output: 40.0, family: 'GPT' }],
+    ['gpt-6.2-astra', { input: 8.0, cache: 0.4, output: 40.0, family: 'GPT' }],
+    ['gpt-6.2-sol', { input: 2.0, cache: 0.1, output: 10.0, family: 'GPT' }],
+    ['claude-opus-5-6-high', { input: 4.0, cache: 0.2, output: 20.0, family: 'Claude' }],
+    ['claude-sonnet-5-6', { input: 2.0, cache: 0.1, output: 10.0, family: 'Claude' }],
+  ]) {
+    const m = h.resolveModelInfo(id);
+    assert.equal(m.isEstimatedPrice, false, id);
+    assert.equal(m.family, expected.family, id);
+    assert.equal(m.pricing.input, expected.input, id);
+    assert.equal(m.pricing.cache, expected.cache, id);
+    assert.equal(m.pricing.output, expected.output, id);
+  }
+  const m532 = h.resolveModelInfo('MODEL_PLACEHOLDER_M532');
+  assert.equal(m532.label, 'Gemini Neon (High)');
+  assert.equal(m532.pricing.input, 3.0);
+  assert.equal(m532.pricing.output, 15.0);
+  const m530 = h.resolveModelInfo('MODEL_PLACEHOLDER_M530');
+  assert.equal(m530.pricing.input, 1.5);
+  assert.equal(m530.pricing.output, 7.5);
+
   // 4. Structured live activity i18n + reportExporter null-TTFT isolation
   const prevLang = i18nStore.getState().language;
   try {
